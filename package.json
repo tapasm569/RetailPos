@@ -1,0 +1,57 @@
+{
+  "name": "retailpos",
+  "version": "1.0.0",
+  "description": "Zoho POS Style Windows Billing & Inventory Software",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win --publish never",
+    "build:win:salesperson": "node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json'));p.salespersonOnly=true;fs.writeFileSync('package.json',JSON.stringify(p,null,2))\" && electron-builder --win --config electron-builder.salesperson.json --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.tapasm569.retailpos",
+    "productName": "Retail POS",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "styles.css",
+      "js/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Retail POS"
+    },
+    "portable": {
+      "artifactName": "Retail-POS-Portable-${version}.exe"
+    }
+  },
+  "salespersonOnly": false
+}

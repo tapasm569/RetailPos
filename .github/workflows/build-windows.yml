@@ -1,0 +1,74 @@
+name: Build Windows POS Installer
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Inject Google OAuth Secrets into main.js
+        shell: bash
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$GOOGLE_CLIENT_ID" ] || [ -z "$GOOGLE_CLIENT_SECRET" ]; then
+            echo "::error::GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is missing in GitHub Secrets!"
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            let code = fs.readFileSync("main.js", "utf8");
+            code = code.replace("__GOOGLE_CLIENT_ID__", process.env.GOOGLE_CLIENT_ID.trim());
+            code = code.replace("__GOOGLE_CLIENT_SECRET__", process.env.GOOGLE_CLIENT_SECRET.trim());
+            fs.writeFileSync("main.js", code, "utf8");
+          '
+
+      - name: Build Owner Windows Setup & Portable EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run build:win
+
+      - name: Build Salesperson Windows Setup & Portable EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run build:win:salesperson
+
+      - name: Upload Windows EXE Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: Retail-POS-Windows-Suite
+          path: |
+            dist/*.exe
+            dist-salesperson/*.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          name: Retail POS ${{ github.ref_name }} (Owner + Salesperson)
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.exe
+            dist-salesperson/*.exe
