@@ -18,6 +18,7 @@ const ALLOWED_STATIC = new Set([
   'styles.css',
   'js/state.js',
   'js/firebase-sync.js',
+  'js/firebase-config.js',
   'js/pos-counter.js',
   'js/back-office.js',
   'js/gst-ca-report.js'
@@ -227,7 +228,7 @@ ipcMain.handle('google-signin', async () => {
       reject(err);
     });
 
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(48123, "127.0.0.1", () => {
       const port = server.address().port;
       const redirectUri = `http://127.0.0.1:${port}/callback`;
       const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');

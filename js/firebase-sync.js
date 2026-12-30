@@ -1,3 +1,4 @@
+import { firebaseConfig } from "./firebase-config.js";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {
   getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential,
@@ -8,15 +9,6 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, increment
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-
-const firebaseConfig = {
-  apiKey: "AIzaSyDwYNvheUOdEnLgyjvsqhKj-uIyOR_GRGM",
-  authDomain: "billingsoftwere.firebaseapp.com",
-  projectId: "billingsoftwere",
-  storageBucket: "billingsoftwere.firebasestorage.app",
-  messagingSenderId: "258962803184",
-  appId: "1:258962803184:web:8eb7c534e0165bcc0a3535"
-};
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -43,7 +35,7 @@ let unsubscribers = [];
 function staffLoginEmail(storeUid, username) {
   const cleanUser = String(username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
   const cleanStore = String(storeUid || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  return `${cleanUser}.${cleanStore}@staff.billingsoftwere.local`;
+  return `${cleanUser}.${cleanStore}@staff.retailpos.local`;
 }
 
 function setAuthMsg(text, isErr = false) {
@@ -373,7 +365,7 @@ window.hydrateUserSession = function(userObj, verified = false) {
 
 onAuthStateChanged(auth, async (user) => {
   if (user) {
-    const isStaffEmail = String(user.email || '').endsWith('@staff.billingsoftwere.local');
+    const isStaffEmail = String(user.email || '').endsWith('@staff.retailpos.local');
     if (isStaffEmail || IS_SALESPERSON_APP) {
       const storeUid = (localStorage.getItem("retail_pos_linked_store_uid") || "").trim();
       if (!storeUid) return;
