@@ -145,13 +145,28 @@ window.fbBridge = {
 
   async adjustStockAtomic(uid, itemId, deltaQty) {
     if (!uid || !itemId || !deltaQty || String(uid).startsWith('google_') || !navigator.onLine) return;
+    const ref = doc(db, "stores", uid, "items", String(itemId));
+    const cid = typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'pos';
     try {
-      await updateDoc(doc(db, "stores", uid, "items", String(itemId)), {
+      await updateDoc(ref, {
         stock: increment(Number(deltaQty)),
         _updatedAt: Date.now(),
-        _clientId: typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'pos'
+        _clientId: cid
       });
     } catch (err) {
+      const localItem = typeof getItem === 'function' ? getItem(itemId) : null;
+      if (localItem) {
+        try {
+          const clean = JSON.parse(JSON.stringify(localItem));
+          if (typeof clean.img === 'string' && clean.img.length > 250000) delete clean.img;
+          clean._updatedAt = Date.now();
+          clean._clientId = cid;
+          await setDoc(ref, clean, { merge: true });
+          return;
+        } catch (e2) {
+          console.warn('Atomic stock setDoc fallback failed:', e2?.message || e2);
+        }
+      }
       console.warn('Atomic stock update fallback:', err?.message || err);
     }
   },
@@ -189,8 +204,11 @@ window.fbBridge = {
         if (pushAll || dirtySet.has(key)) {
           rec._updatedAt = Date.now();
           rec._clientId = clientId;
+          const cleanRec = JSON.parse(JSON.stringify(rec));
+          if (typeof cleanRec.img === 'string' && cleanRec.img.length > 250000) delete cleanRec.img;
           writes.push(
-            setDoc(doc(db, "stores", uid, colName, String(rec.id)), rec, { merge: true })
+            setDoc(doc(db, "stores", uid, colName, String(rec.id)), cleanRec, { merge: true })
+              .catch(err => console.warn(`Sync failed (${colName}/${rec.id}):`, err?.message || err))
           );
         }
       });
@@ -204,7 +222,7 @@ window.fbBridge = {
       });
     }
 
-    if (writes.length) await Promise.all(writes);
+    if (writes.length) await Promise.allSettled(writes);
   },
 
   subscribeStore(uid, onUpdate, staffMode = false) {
@@ -239,12 +257,20 @@ window.fbBridge = {
   }
 };
 
+const _autoSeededRemoteCols = new Set();
 window.subscribeStoreForUid = function(uid, staffMode = true) {
   if (!uid || String(uid).startsWith('google_')) return;
   window.fbBridge.subscribeStore(uid, (colName, docs, meta) => {
     cloudHasPending = meta.hasPendingWrites;
     refreshSyncBadge();
     isApplyingRemote = true;
+    if (!staffMode && !meta.fromCache && docs.length === 0 && ['items','vendors','bills'].includes(colName) && Array.isArray(st[colName]) && st[colName].length > 0 && !_autoSeededRemoteCols.has(uid + ':' + colName)) {
+      _autoSeededRemoteCols.add(uid + ':' + colName);
+      const seedDirty = new Set(st[colName].filter(r => r && r.id).map(r => `${colName}:${r.id}`));
+      if (seedDirty.size > 0) {
+        window.fbBridge.syncRecords(uid, st, seedDirty, [], typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'pos').catch(() => {});
+      }
+    }
     const changed = mergeRemoteRecords(colName, docs);
     if (changed) {
       try { localStorage.setItem(localKey(uid), JSON.stringify(st)); } catch (_) {}

@@ -41,7 +41,11 @@ jobs:
       - name: Restore keystore & version
         id: meta
         run: |
-          VER=$(node -p "require('./package.json').version || '1.0.2'")
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER=$(node -p "require('./package.json').version || '1.0.4'")
+          fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION_NAME=$VER" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"

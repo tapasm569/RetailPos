@@ -19,21 +19,13 @@
         "arch": [
           "x64"
         ]
-      },
-      {
-        "target": "portable",
-        "arch": [
-          "x64"
-        ]
       }
     ]
   },
   "nsis": {
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
-    "shortcutName": "Retail POS Salesperson"
-  },
-  "portable": {
-    "artifactName": "Retail-POS-Salesperson-Portable-${version}.exe"
+    "shortcutName": "Retail POS Salesperson",
+    "artifactName": "Retail-POS-Salesperson-Setup-${version}.exe"
   }
 }
