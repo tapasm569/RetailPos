@@ -4,6 +4,59 @@ const SAVED_USER_KEY = 'retail_pos_logged_user_v5';
 const LINKED_STORE_KEY = 'retail_pos_linked_store_uid';
 const LOCAL_API_KEY = 'retail_pos_gst_apikey_local';
 const SYNC_QUEUE_PREFIX = 'retail_pos_sync_queue_v1_';
+const LOCAL_COUNTER_CODE_KEY = 'retail_pos_counter_code_local_v1';
+const LOCAL_INV_SEQ_KEY = 'retail_pos_inv_seq_local_v1';
+
+function safeDocId(id) {
+  return String(id || '').replace(/\//g, '_');
+}
+
+function validateCounterCode(raw) {
+  const clean = String(raw || '').trim().toUpperCase();
+  return /^[A-Z0-9]{1,3}$/.test(clean) ? clean : '';
+}
+
+function getLocalCounterCode() {
+  try {
+    const saved = validateCounterCode(localStorage.getItem(LOCAL_COUNTER_CODE_KEY));
+    if (saved) return saved;
+  } catch (_) {}
+  const existing = typeof st !== 'undefined' ? validateCounterCode(st?.store?.counterCode) : '';
+  let fallback = (!IS_SALESPERSON_APP && existing) ? existing : '';
+  if (!fallback) {
+    if (IS_SALESPERSON_APP) {
+      const rnd = Math.random().toString(36).replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 2).padEnd(2, '1');
+      fallback = 'S' + rnd;
+    } else {
+      fallback = 'C1';
+    }
+  }
+  setLocalCounterCode(fallback);
+  return fallback;
+}
+
+function setLocalCounterCode(raw) {
+  const clean = validateCounterCode(raw);
+  if (!clean) return false;
+  try { localStorage.setItem(LOCAL_COUNTER_CODE_KEY, clean); } catch (_) {}
+  if (typeof st !== 'undefined' && st?.store) st.store.counterCode = clean;
+  return true;
+}
+
+function getLocalInvSeqMap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOCAL_INV_SEQ_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) { return {}; }
+}
+
+function setLocalInvSeq(seqKey, nextSeq) {
+  try {
+    const map = getLocalInvSeqMap();
+    map[seqKey] = nextSeq;
+    localStorage.setItem(LOCAL_INV_SEQ_KEY, JSON.stringify(map));
+  } catch (_) {}
+}
 
 let IS_SALESPERSON_APP = new URLSearchParams(window.location.search).get('app') === 'salesperson';
 let currentUser = null;
@@ -55,15 +108,16 @@ function getFinancialYearCode(d = new Date()) {
   return `${String(startY % 100).padStart(2, '0')}${String(endY % 100).padStart(2, '0')}`;
 }
 
-// GST Rule 46(b): Consecutive serial number <= 16 chars per FY + counter
+// GST Rule 46(b): Consecutive serial number <= 16 chars per FY + per-PC counter (no C10/C11 truncation)
 function genInvoiceNo() {
   const fy = getFinancialYearCode(new Date());
-  const pfx = (st?.store?.prefix || 'INV').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 3) || 'INV';
-  const cc = (st?.store?.counterCode || 'C1').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 2) || 'C1';
+  const cc = getLocalCounterCode();
+  const maxPfx = cc.length >= 3 ? 2 : 3;
+  const pfx = (st?.store?.prefix || 'INV').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, maxPfx) || 'IN';
   const seriesPrefix = `${pfx}${cc}/${fy}/`;
   const seqKey = `${fy}:${cc}`;
-  st.store.invSeqMap = st.store.invSeqMap || {};
-  let maxSeq = Number(st.store.invSeqMap[seqKey] || 0);
+  const localMap = getLocalInvSeqMap();
+  let maxSeq = Math.max(Number(localMap[seqKey] || 0), Number(st?.store?.invSeqMap?.[seqKey] || 0));
   (st.invoices || []).forEach(inv => {
     const id = String(inv?.id || '');
     if (id.startsWith(seriesPrefix)) {
@@ -72,10 +126,9 @@ function genInvoiceNo() {
     }
   });
   const nextSeq = maxSeq + 1;
-  st.store.invSeqMap[seqKey] = nextSeq;
+  setLocalInvSeq(seqKey, nextSeq);
   const seqStr = String(nextSeq).padStart(4, '0');
-  const full = `${seriesPrefix}${seqStr}`;
-  return full.length <= 16 ? full : `${pfx.slice(0, 2)}${cc}/${fy}/${seqStr}`.slice(0, 16);
+  return `${seriesPrefix}${seqStr}`;
 }
 
 function stateOptionsHtml(selectedState) {
@@ -99,7 +152,7 @@ function safeImgSrc(src, fallbackLabel = 'ITM') {
 }
 
 function genDocId(prefix) {
-  const cCode = (st?.store?.counterCode || 'C1').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  const cCode = getLocalCounterCode();
   const ts = Date.now().toString(36).toUpperCase().slice(-5);
   const rnd = Math.random().toString(36).toUpperCase().slice(2, 4);
   return `${prefix}${cCode}-${ts}${rnd}`;
@@ -180,6 +233,7 @@ function loadLocal(uid) {
       const merged = Object.assign(defaultState(), parsed);
       merged.store = Object.assign(defaultState().store, parsed.store || {});
       delete merged.store.gstApiKey;
+      merged.store.counterCode = getLocalCounterCode();
       if (!merged.customers || !merged.customers.some(c => c.id === 'c0')) {
         merged.customers = [defaultState().customers[0], ...(merged.customers || [])];
       }
@@ -247,7 +301,11 @@ function loadSyncQueue(uid) {
 }
 
 function markDirty(collectionName, id) {
-  if (id) dirtyRecords.add(`${collectionName}:${id}`);
+  if (!id) return;
+  if (typeof isSalespersonMode === 'function' && isSalespersonMode() && !['invoices', 'customers'].includes(collectionName)) {
+    return;
+  }
+  dirtyRecords.add(`${collectionName}:${id}`);
 }
 
 function markDeleted(collectionName, id) {
@@ -742,6 +800,13 @@ function findStoreWithSalesperson(username, password, storeCodeOverride = '') {
 
 async function loginAsSalesperson() {
   const storeCodeInp = (document.getElementById('sp-login-store')?.value || '').trim() || (localStorage.getItem(LINKED_STORE_KEY) || '').trim();
+  const spCounterRaw = (document.getElementById('sp-login-counter')?.value || '').trim().toUpperCase();
+  if (spCounterRaw) {
+    if (!validateCounterCode(spCounterRaw)) {
+      return toast('Counter Code must be 1–3 letters/numbers (e.g. S1, C2, C10)', 'err');
+    }
+    setLocalCounterCode(spCounterRaw);
+  }
   const userInp = (document.getElementById('sp-login-user')?.value || '').trim();
   const passInp = document.getElementById('sp-login-pass')?.value || '';
   const msg = document.getElementById('auth-status-msg');

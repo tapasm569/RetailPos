@@ -283,6 +283,7 @@ const syncErrors = {};
 let currentUser = null, unsubs = [], dashRange = 'today', stockFilter = 'all', activeTab = 0;
 
 const $ = (id) => document.getElementById(id);
+const safeDocId = (id) => String(id || '').replace(/\//g, '_');
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const money = (v) => '₹' + num(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -651,7 +652,7 @@ function openRateModal(itemId) {
     try {
       const payload = { sellingRate: val, reorder: reord, _updatedAt: Date.now(), _clientId: 'owner-android' };
       if ('rate' in it) payload.rate = val;
-      await updateDoc(doc(db, 'stores', currentUser.uid, 'items', String(it.id)), payload);
+      await updateDoc(doc(db, 'stores', currentUser.uid, 'items', it._docId || safeDocId(it.id)), payload);
       $('rate-modal').classList.add('hidden'); toast('Item updated & synced');
     } catch (e) { toast('Update failed: ' + (e?.message || e)); }
   };
@@ -679,35 +680,63 @@ function renderReports() {
   const ym = reportYM;
   $('month-label').textContent = formatYM(ym);
 
-  const mInv = data.invoices.filter(i => isActiveSale(i) && recordISODate(i).startsWith(ym));
-  const mRet = data.returns.filter(r => recordISODate(r).startsWith(ym));
+  const mInv = data.invoices.filter(i => !isVoided(i) && recordISODate(i).startsWith(ym));
+  const mRet = data.returns.filter(r => !r.voided && recordISODate(r).startsWith(ym));
   const mBills = data.bills.filter(b => b.status !== 'Void' && b.status !== 'Draft' && recordISODate(b).startsWith(ym));
 
   let salesTaxable = 0, outCgst = 0, outSgst = 0, outIgst = 0, salesGross = 0, b2bCount = 0, b2cCount = 0;
   mInv.forEach(i => {
-    const n = invNetCalc(i);
-    salesTaxable += n.sub;
-    salesGross += n.total;
-    outCgst += n.cgst;
-    outSgst += n.sgst;
-    outIgst += n.igst;
+    const s = invSummary(i);
+    const total = s.total !== undefined && s.total !== null ? num(s.total) : invTotal(i);
+    const tax = s.taxSum !== undefined && s.taxSum !== null ? num(s.taxSum) : invTax(i);
+    const sub = s.subTotal !== undefined && s.subTotal !== null ? num(s.subTotal) : Math.max(0, total - tax);
+    const cgst = s.cgst !== undefined ? num(s.cgst) : (s.interState ? 0 : tax / 2);
+    const sgst = s.sgst !== undefined ? num(s.sgst) : (s.interState ? 0 : tax / 2);
+    const igst = s.igst !== undefined ? num(s.igst) : (s.interState ? tax : 0);
+    salesTaxable += sub;
+    salesGross += total;
+    outCgst += cgst;
+    outSgst += sgst;
+    outIgst += igst;
     if (String(i.customerGstin || '').trim().length >= 15) b2bCount++; else b2cCount++;
   });
 
-  const retTotal = mRet.reduce((s, r) => s + num(r.total ?? r.refundTotal ?? r.refundAmount ?? r.summary?.total ?? 0), 0);
+  let retTotal = 0, retTaxable = 0, retCgst = 0, retSgst = 0, retIgst = 0;
+  mRet.forEach(r => {
+    const amt = num(r.amount ?? r.total ?? r.refundTotal ?? r.refundAmount ?? r.summary?.total ?? 0);
+    retTotal += amt;
+    if (r.taxSum !== undefined) {
+      retTaxable += num(r.taxable);
+      retCgst += num(r.cgst);
+      retSgst += num(r.sgst);
+      retIgst += num(r.igst);
+    } else {
+      const orig = data.invoices.find(x => x.id === r.invId);
+      const os = invSummary(orig);
+      const ratio = num(os.total) > 0 ? Math.min(1, amt / num(os.total)) : 0;
+      const t = num(os.taxSum) * ratio;
+      retTaxable += Math.max(0, amt - t);
+      if (os.interState) retIgst += t; else { retCgst += t / 2; retSgst += t / 2; }
+    }
+  });
+
+  const netTaxable = +(salesTaxable - retTaxable).toFixed(2);
+  const netCgst = +(outCgst - retCgst).toFixed(2);
+  const netSgst = +(outSgst - retSgst).toFixed(2);
+  const netIgst = +(outIgst - retIgst).toFixed(2);
   const itcTax = mBills.reduce((s, b) => s + num(b.tax ?? b.taxSum ?? b.gst ?? b.summary?.taxSum ?? 0), 0);
   const openPayables = data.bills.filter(b => b.status !== 'Void' && b.status !== 'Draft' && num(b.balance) > 0.01);
   const errList = Object.entries(syncErrors);
 
   $('reports-content').innerHTML = `
     <div class="card">
-      <div class="card-title"><span>GSTR-1 Quick Summary (${esc(ym)})</span><span>${mInv.length} bills</span></div>
-      <div class="inv-tot"><span>Taxable Sales</span><b>${money(salesTaxable)}</b></div>
-      <div class="inv-tot"><span>CGST</span><b>${money(outCgst)}</b></div>
-      <div class="inv-tot"><span>SGST</span><b>${money(outSgst)}</b></div>
-      ${outIgst > 0 ? `<div class="inv-tot"><span>IGST</span><b>${money(outIgst)}</b></div>` : ''}
+      <div class="card-title"><span>GSTR-1 Quick Summary (${esc(ym)})</span><span>${mInv.length} bills · ${mRet.length} CN</span></div>
       <div class="inv-tot"><span>Gross Sales (${b2bCount} B2B · ${b2cCount} B2C)</span><b>${money(salesGross)}</b></div>
-      <div class="inv-tot"><span>Returns</span><b style="color:var(--red)">-${money(retTotal)}</b></div>
+      <div class="inv-tot"><span>Credit Notes / Returns (This Month)</span><b style="color:var(--red)">-${money(retTotal)}</b></div>
+      <div class="inv-tot"><span>Net Taxable Value</span><b>${money(netTaxable)}</b></div>
+      <div class="inv-tot"><span>Net CGST</span><b>${money(netCgst)}</b></div>
+      <div class="inv-tot"><span>Net SGST</span><b>${money(netSgst)}</b></div>
+      ${Math.abs(netIgst) > 0.005 ? `<div class="inv-tot"><span>Net IGST</span><b>${money(netIgst)}</b></div>` : ''}
       <div class="inv-tot grand"><span>Purchase ITC</span><span>${money(itcTax)}</span></div>
     </div>
     <div class="card">
@@ -715,7 +744,7 @@ function renderReports() {
       ${openPayables.slice(0,15).map(b => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><div><b>${esc(b.id)}</b><div style="font-size:11.5px;color:var(--muted)">${esc(data.vendors.find(x=>x.id===b.vendorId)?.name || b.vendorName || 'Vendor')}</div></div><b style="color:var(--blue)">${money(b.balance)}</b></div>`).join('') || '<div class="empty" style="padding:10px">No open vendor payables.</div>'}
     </div>
     <div class="card">
-      <div class="card-title"><span>Cloud Sync Counts</span><span>v1.0.5</span></div>
+      <div class="card-title"><span>Cloud Sync Counts</span><span>v1.0.6</span></div>
       <div style="font-size:12px;color:var(--muted);line-height:1.6">
         Items: <b style="color:var(--text)">${data.items.length}</b> ·
         Bills: <b style="color:var(--text)">${data.invoices.length}</b> ·
@@ -754,7 +783,7 @@ function subscribeOwner(uid) {
   ['items', 'invoices', 'customers', 'bills', 'vendors', 'returns', 'customerPayments', 'staff'].forEach(col => {
     unsubs.push(onSnapshot(collection(db, 'stores', uid, col), (snap) => {
       delete syncErrors[col];
-      data[col] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      data[col] = snap.docs.map(d => { const raw = d.data(); return { ...raw, id: raw.id || d.id, _docId: d.id }; });
       renderAll();
     }, (err) => { syncErrors[col] = err.code || err.message; renderReports(); }));
   });

@@ -32,6 +32,10 @@ const STAFF_WRITE_COLLECTIONS = ['invoices', 'customers'];
 
 let unsubscribers = [];
 
+function cloudDocId(id) {
+  return String(id || '').replace(/\//g, '_');
+}
+
 function staffLoginEmail(storeUid, username) {
   const cleanUser = String(username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
   const cleanStore = String(storeUid || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -146,7 +150,7 @@ window.fbBridge = {
   async adjustStockAtomic(uid, itemId, deltaQty) {
     if (!uid || !itemId || !deltaQty || String(uid).startsWith('google_')) return;
     if (!navigator.onLine) throw new Error('Offline — stock update queued');
-    const ref = doc(db, "stores", uid, "items", String(itemId));
+    const ref = doc(db, "stores", uid, "items", cloudDocId(itemId));
     const cid = typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'pos';
     try {
       await updateDoc(ref, {
@@ -185,6 +189,8 @@ window.fbBridge = {
     if (!spOnly && (pushAll || dirtySet.has('settings:main'))) {
       const safeStore = Object.assign({}, stateObj.store);
       delete safeStore.gstApiKey;
+      delete safeStore.counterCode;
+      delete safeStore.invSeqMap;
       tasks.push({
         type: 'dirty',
         key: 'settings:main',
@@ -214,19 +220,19 @@ window.fbBridge = {
           tasks.push({
             type: 'dirty',
             key,
-            promise: setDoc(doc(db, "stores", uid, colName, String(rec.id)), cleanRec, { merge: true })
+            promise: setDoc(doc(db, "stores", uid, colName, cloudDocId(rec.id)), cleanRec, { merge: true })
           });
         }
       });
     });
 
-    // Clear stale dirty keys whose records no longer exist locally (not blocked by staff permissions)
+    // Clear stale dirty keys and any keys a salesperson is never allowed to upload (prevents stuck "Syncing...")
     dirtySet.forEach(key => {
-      if (seenKeys.has(key)) return;
-      const colName = String(key).split(':')[0];
-      if (!spOnly || STAFF_WRITE_COLLECTIONS.includes(colName)) {
-        succeededDirty.push(key);
+      if (seenKeys.has(key)) {
+        if (spOnly && key === 'settings:main') succeededDirty.push(key);
+        return;
       }
+      succeededDirty.push(key);
     });
 
     if (!spOnly && Array.isArray(deletedList) && deletedList.length) {
@@ -238,7 +244,7 @@ window.fbBridge = {
             type: 'delete',
             colName,
             id: String(recId),
-            promise: deleteDoc(doc(db, "stores", uid, colName, String(recId)))
+            promise: deleteDoc(doc(db, "stores", uid, colName, cloudDocId(recId)))
           });
         }
       });
@@ -283,7 +289,7 @@ window.fbBridge = {
     const colsToWatch = staffMode ? STAFF_READ_COLLECTIONS : [...SYNCED_COLLECTIONS, 'staff'];
     colsToWatch.forEach(colName => {
       const u = onSnapshot(collection(db, "stores", uid, colName), { includeMetadataChanges: true }, (snap) => {
-        const docs = snap.docs.map(d => d.data());
+        const docs = snap.docs.map(d => { const raw = d.data(); return { ...raw, id: raw.id || d.id }; });
         onUpdate(colName, docs, {
           hasPendingWrites: snap.metadata.hasPendingWrites,
           fromCache: snap.metadata.fromCache
@@ -303,12 +309,14 @@ window.subscribeStoreForUid = function(uid, staffMode = true) {
     isApplyingRemote = true;
     if (!staffMode && !meta.fromCache && docs.length === 0 && ['items','vendors','bills'].includes(colName) && Array.isArray(st[colName]) && st[colName].length > 0 && !_autoSeededRemoteCols.has(uid + ':' + colName)) {
       _autoSeededRemoteCols.add(uid + ':' + colName);
-      const seedDirty = new Set(st[colName].filter(r => r && r.id).map(r => `${colName}:${r.id}`));
-      if (seedDirty.size > 0) {
+      // Only seed records that were NEVER uploaded to cloud before (prevents resurrecting deleted items)
+      const unsynced = st[colName].filter(r => r && r.id && !r._clientId);
+      if (unsynced.length > 0) {
+        const seedDirty = new Set(unsynced.map(r => `${colName}:${r.id}`));
         window.fbBridge.syncRecords(uid, st, seedDirty, [], typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'pos').catch(() => {});
       }
     }
-    const changed = mergeRemoteRecords(colName, docs);
+    const changed = mergeRemoteRecords(colName, docs, meta);
     if (changed) {
       if (typeof safeWriteLocal === 'function') safeWriteLocal(uid, st);
       else { try { localStorage.setItem(localKey(uid), JSON.stringify(st)); } catch (_) {} }
@@ -321,13 +329,17 @@ window.subscribeStoreForUid = function(uid, staffMode = true) {
   }, staffMode);
 };
 
-function mergeRemoteRecords(colName, remoteDocs) {
+function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
   if (colName === 'settings') {
     const data = remoteDocs[0];
     if (!data || data._clientId === CLIENT_ID) return false;
     if (data.store) {
-      delete data.store.gstApiKey;
-      st.store = Object.assign(st.store, data.store);
+      const incoming = Object.assign({}, data.store);
+      delete incoming.gstApiKey;
+      delete incoming.counterCode;
+      delete incoming.invSeqMap;
+      st.store = Object.assign(st.store, incoming);
+      st.store.counterCode = getLocalCounterCode();
     }
     if (Array.isArray(data.priceLists)) st.priceLists = data.priceLists;
     if (Array.isArray(data.compositeItems)) st.compositeItems = data.compositeItems;
@@ -348,8 +360,12 @@ function mergeRemoteRecords(colName, remoteDocs) {
 
   let changed = false;
   const localArr = st[colName] || [];
+  const remoteIds = new Set();
+
   remoteDocs.forEach(rDoc => {
-    if (!rDoc || !rDoc.id || rDoc._clientId === CLIENT_ID) return;
+    if (!rDoc || !rDoc.id) return;
+    remoteIds.add(String(rDoc.id));
+    if (rDoc._clientId === CLIENT_ID) return;
     if (Array.isArray(deletedRecords) && deletedRecords.some(d => d.colName === colName && d.id === String(rDoc.id))) return;
     const idx = localArr.findIndex(x => x.id === rDoc.id);
     if (idx === -1) {
@@ -373,6 +389,21 @@ function mergeRemoteRecords(colName, remoteDocs) {
       }
     }
   });
+
+  // Remove local records that were deleted on another PC (only on live server snapshots, never touching offline-dirty or unsynced records)
+  if (meta && meta.fromCache === false) {
+    for (let i = localArr.length - 1; i >= 0; i--) {
+      const loc = localArr[i];
+      if (!loc || !loc.id) continue;
+      if (colName === 'customers' && loc.id === 'c0') continue;
+      if (remoteIds.has(String(loc.id))) continue;
+      if (typeof dirtyRecords !== 'undefined' && dirtyRecords.has(`${colName}:${loc.id}`)) continue;
+      if (!loc._clientId) continue;
+      localArr.splice(i, 1);
+      changed = true;
+    }
+  }
+
   st[colName] = localArr;
   return changed;
 }
@@ -415,6 +446,8 @@ window.hydrateUserSession = function(userObj, verified = false) {
       const savedUid = localStorage.getItem("retail_pos_linked_store_uid") || "";
       if (wrap) wrap.style.display = savedUid ? "none" : "block";
       if (savedUid && document.getElementById("sp-login-store")) document.getElementById("sp-login-store").value = savedUid;
+      const ccEl = document.getElementById("sp-login-counter");
+      if (ccEl && typeof getLocalCounterCode === 'function') ccEl.value = getLocalCounterCode();
       setAuthMsg("Salesperson Counter App — Sign in with your secured credentials.");
       return;
     }

@@ -5,7 +5,7 @@ function openFirstTimeSetup() {
   document.getElementById('su-gstin').value = st.store.gstin || '';
   document.getElementById('su-state').innerHTML = stateOptionsHtml(st.store.state || 'West Bengal');
   document.getElementById('su-phone').value = st.store.phone || '';
-  document.getElementById('su-counter').value = st.store.counterCode || 'C1';
+  document.getElementById('su-counter').value = getLocalCounterCode();
   document.getElementById('su-prefix').value = st.store.prefix || 'INV-';
   document.getElementById('su-addr').value = st.store.address || '';
   document.getElementById('su-paper').value = st.store.receiptPaper || '80mm';
@@ -24,7 +24,9 @@ function completeStoreSetup() {
   st.store.gstin = document.getElementById('su-gstin').value.trim().toUpperCase();
   st.store.state = state;
   st.store.phone = document.getElementById('su-phone').value.trim();
-  st.store.counterCode = (document.getElementById('su-counter').value.trim() || 'C1').toUpperCase();
+  const ccSetup = validateCounterCode(document.getElementById('su-counter').value);
+  if (!ccSetup) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
+  setLocalCounterCode(ccSetup);
   st.store.prefix = document.getElementById('su-prefix').value.trim() || 'INV-';
   st.store.address = document.getElementById('su-addr').value.trim();
   st.store.receiptPaper = document.getElementById('su-paper').value;
@@ -288,7 +290,7 @@ function renderDashboard(main) {
   };
 
   const validInvs = st.invoices.filter(i => i.status !== 'Void' && i.status !== 'Returned' && inPeriod(i.dateISO));
-  const periodReturns = st.returns.filter(r => inPeriod(r.dateISO));
+  const periodReturns = st.returns.filter(r => !r.voided && inPeriod(r.dateISO));
   const partialRetDed = periodReturns.filter(r => {
     const inv = st.invoices.find(x => x.id === r.invId);
     return inv && inv.status === 'Partially Returned';
@@ -497,10 +499,10 @@ function sessionStats(ses) {
     });
   });
   const partialRetInSes = st.returns
-    .filter(r => {
+    .filter(r => !r.voided && (() => {
       const inv = nonVoid.find(x => x.id === r.invId);
       return inv && inv.status === 'Partially Returned';
-    })
+    })())
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const netSales = Math.max(0, +(grossSales - partialRetInSes).toFixed(2));
   const exp = +(Number(ses.openingCounted || 0) + cash + Number(ses.cashIn || 0) - Number(ses.cashOut || 0) - Number(ses.cashRefunds || 0)).toFixed(2);
@@ -769,7 +771,7 @@ function openPkgModal() {
 }
 
 function renderReturnsPage(main) {
-  main.innerHTML = `<div class="o-hdr"><div class="o-title">Sales Returns (${st.returns.length})</div><button class="btn-blue" onclick="openPartialReturnModal()">+ New Return</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>Return#</th><th>Date</th><th>Invoice</th><th>Customer</th><th>Settlement</th><th class="tr-r">Amount</th></tr></thead><tbody>${st.returns.map(r=>`<tr><td><b>${r.id}</b></td><td>${r.date}</td><td>${r.invId}</td><td>${esc(r.customer)}</td><td>${esc(r.mode)}</td><td class="tr-r">${fmt(r.amount)}</td></tr>`).join('')||'<tr><td colspan="6" class="empty-box">No returns yet.</td></tr>'}</tbody></table></div>`;
+  main.innerHTML = `<div class="o-hdr"><div class="o-title">Sales Returns (${st.returns.length})</div><button class="btn-blue" onclick="openPartialReturnModal()">+ New Return</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>Return#</th><th>Date</th><th>Invoice</th><th>Customer</th><th>Settlement</th><th class="tr-r">Amount</th></tr></thead><tbody>${st.returns.map(r=>`<tr><td><b>${r.id}</b>${r.voided ? ' <span class="pill void">VOID</span>' : ''}</td><td>${r.date}</td><td>${r.invId}</td><td>${esc(r.customer)}</td><td>${esc(r.mode)}</td><td class="tr-r">${fmt(r.amount)}</td></tr>`).join('')||'<tr><td colspan="6" class="empty-box">No returns yet.</td></tr>'}</tbody></table></div>`;
 }
 function renderCreditNotesPage(main) {
   main.innerHTML = `<div class="o-hdr"><div class="o-title">Credit Notes (${st.creditNotes.length})</div></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>CN#</th><th>Date</th><th>Customer</th><th>Invoice</th><th>Status</th><th class="tr-r">Balance</th></tr></thead><tbody>${st.creditNotes.map(c=>`<tr><td><b>${c.id}</b></td><td>${c.date||'-'}</td><td>${esc(c.customer)}</td><td>${c.invoice||'-'}</td><td><span class="pill ${c.status.toLowerCase()}">${c.status}</span></td><td class="tr-r">${fmt(c.balance)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty-box">No credit notes yet.</td></tr>'}</tbody></table></div>`;
@@ -921,7 +923,7 @@ function renderSettingsPage(main) {
         <div class="fg"><label>Store GSTIN</label><input id="s-g" value="${esc(s.gstin)}" maxlength="15" style="text-transform:uppercase"></div>
         <div class="fg"><label>Home State (CGST/SGST vs IGST)</label><select id="s-s">${stateOptionsHtml(s.state)}</select></div>
         <div class="fg"><label>Phone</label><input id="s-p" value="${esc(s.phone)}"></div>
-        <div class="fg"><label>Counter Code &amp; Invoice Prefix</label><div style="display:flex;gap:6px"><input id="s-cc" value="${esc(s.counterCode||'C1')}" maxlength="4" style="width:65px"><input id="s-pr" value="${esc(s.prefix)}" style="flex:1"></div></div>
+        <div class="fg"><label>Counter Code (This PC Only, 1–3 chars) &amp; Prefix</label><div style="display:flex;gap:6px"><input id="s-cc" value="${esc(getLocalCounterCode())}" maxlength="3" style="width:65px;text-transform:uppercase"><input id="s-pr" value="${esc(s.prefix)}" style="flex:1"></div></div>
         <div class="fg"><label>Receipt Paper Layout</label><select id="s-pp"><option value="80mm" ${s.receiptPaper==='80mm'?'selected':''}>80mm Thermal</option><option value="58mm" ${s.receiptPaper==='58mm'?'selected':''}>58mm Thermal</option><option value="a4" ${s.receiptPaper==='a4'?'selected':''}>A4 Tax Invoice</option></select></div>
         <div class="fg"><label>Cashier Lock PIN (4-6 digits, optional)</label><input id="s-pin" type="password" maxlength="6" value="${esc(s.cashierPin||'')}"></div>
         <div class="fg"><label>Loyalty Earn % (1 pt = ₹1)</label><input id="s-loy" type="number" min="0" max="50" step="0.5" value="${s.loyaltyEarnPct||0}"></div>
@@ -941,7 +943,9 @@ function saveSettings() {
   s.gstin = document.getElementById('s-g').value.trim().toUpperCase();
   s.state = document.getElementById('s-s').value;
   s.phone = document.getElementById('s-p').value.trim();
-  s.counterCode = (document.getElementById('s-cc').value.trim() || 'C1').toUpperCase();
+  const ccSave = validateCounterCode(document.getElementById('s-cc').value);
+  if (!ccSave) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
+  setLocalCounterCode(ccSave);
   s.prefix = document.getElementById('s-pr').value.trim() || 'INV-';
   s.receiptPaper = document.getElementById('s-pp').value;
   s.cashierPin = document.getElementById('s-pin').value.trim();

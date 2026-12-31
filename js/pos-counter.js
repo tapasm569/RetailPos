@@ -357,7 +357,7 @@ function submitPartialDueSale(total) {
 
   const tab = activePosTab(), cust = getCust(tab.customerId), c = calcCart(tab);
   const id = genInvoiceNo();
-  const dirtyHints = [['settings', 'main']];
+  const dirtyHints = [];
 
   tab.items.forEach(l => {
     const it = getItem(l.itemId);
@@ -540,7 +540,7 @@ function submitSplitSale(tot) {
 function finalizeSale(payments, status) {
   const tab = activePosTab(), cust = getCust(tab.customerId), c = calcCart(tab);
   const id = genInvoiceNo();
-  const dirtyHints = [['settings', 'main']];
+  const dirtyHints = [];
 
   tab.items.forEach(l => {
     const it = getItem(l.itemId);
@@ -608,7 +608,6 @@ function openPartialReturnModal(presetInvId = null) {
 function processSalesReturn(invId) {
   const inv = st.invoices.find(i => i.id === invId);
   if (!inv) return;
-  const dirtyHints = [['invoices', inv.id]];
   const s = inv.summary || {};
   const taxIncl = Boolean(s.taxInclusive);
   const interState = Boolean(s.interState);
@@ -619,20 +618,15 @@ function processSalesReturn(invId) {
   }
   const billDiscFactor = 1 - Math.min(100, Math.max(0, billDiscPct)) / 100;
 
-  const retLines = [];
-  let retTaxable = 0, retTax = 0, refundAmt = 0;
+  // Pass 1: Pre-validate quantities & payout BEFORE mutating any state
+  const planned = [];
+  let retTaxable = 0, retTax = 0, rawRefundAmt = 0;
 
   inv.items.forEach((l, idx) => {
     const prevRet = Number(l.returnedQty || 0);
-    const maxRem = Math.max(0, +(l.qty - prevRet).toFixed(3));
+    const maxRem = Math.max(0, +(Number(l.qty || 0) - prevRet).toFixed(3));
     const rq = Math.min(maxRem, Math.max(0, parseFloat(document.getElementById(`ret-q-${idx}`)?.value) || 0));
     if (rq > 0) {
-      l.returnedQty = +(prevRet + rq).toFixed(3);
-      const it = getItem(l.itemId);
-      if (it) {
-        it.stock = +(it.stock + rq).toFixed(2);
-        queueStockDelta(it.id, Number(rq));
-      }
       const rateTax = Math.max(0, Number(l.taxRate || 0));
       const discPct = Math.min(100, Math.max(0, Number(l.discPct || 0)));
       const lineNet = rq * Number(l.rate || 0) * (1 - discPct / 100) * billDiscFactor;
@@ -648,24 +642,67 @@ function processSalesReturn(invId) {
       }
       retTaxable += lTaxable;
       retTax += lTax;
-      refundAmt += lTotal;
-      retLines.push({
-        itemId: l.itemId, name: l.name, qty: rq,
-        taxable: +lTaxable.toFixed(2), tax: +lTax.toFixed(2), amount: +lTotal.toFixed(2)
+      rawRefundAmt += lTotal;
+      const itemObj = getItem(l.itemId);
+      planned.push({
+        line: l, rq,
+        hsn: String(l.hsn || itemObj?.hsn || 'NA').trim() || 'NA',
+        unit: String(l.unit || itemObj?.unit || 'PCS').trim() || 'PCS',
+        taxRate: rateTax,
+        taxable: +lTaxable.toFixed(2),
+        tax: +lTax.toFixed(2),
+        amount: +lTotal.toFixed(2)
       });
     }
   });
 
-  if (!retLines.length) return toast('Enter return quantity greater than 0', 'err');
+  if (!planned.length) return toast('Enter return quantity greater than 0', 'err');
 
   const prevReturnedTotal = st.returns
-    .filter(r => r.invId === inv.id)
+    .filter(r => r.invId === inv.id && !r.voided)
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const maxRemainingInvVal = Math.max(0, +(Number(s.total || 0) - prevReturnedTotal).toFixed(2));
-  const allReturned = inv.items.every(l => (l.returnedQty || 0) >= l.qty - 0.001);
-  refundAmt = allReturned
-    ? maxRemainingInvVal
-    : Math.min(maxRemainingInvVal, +refundAmt.toFixed(2));
+  const allReturned = inv.items.every(l => {
+    const p = planned.find(x => x.line === l);
+    const nextRet = Number(l.returnedQty || 0) + (p ? p.rq : 0);
+    return nextRet >= Number(l.qty || 0) - 0.001;
+  });
+  const refundAmt = allReturned ? maxRemainingInvVal : Math.min(maxRemainingInvVal, +rawRefundAmt.toFixed(2));
+
+  let dueReduce = 0;
+  if (Number(inv.balanceDue || 0) > 0) {
+    dueReduce = +Math.min(Number(inv.balanceDue), refundAmt).toFixed(2);
+    if (allReturned && (Number(inv.balanceDue) - dueReduce) > 0 && (Number(inv.balanceDue) - dueReduce) <= 1) {
+      dueReduce = +Number(inv.balanceDue).toFixed(2);
+    }
+  }
+  const netPayout = Math.max(0, +(refundAmt - dueReduce).toFixed(2));
+  const mode = document.getElementById('ret-mode').value;
+
+  // Require an open register session before any Cash Refund so drawer cash is never missed
+  const activeSes = openSession();
+  if (netPayout > 0 && mode === 'Cash' && !activeSes) {
+    toast('Open a Register Session first before issuing a Cash Refund', 'err');
+    closeModal();
+    goPosSessions();
+    return;
+  }
+
+  // Pass 2: Commit mutations
+  const dirtyHints = [['invoices', inv.id]];
+  const retLines = [];
+  planned.forEach(p => {
+    p.line.returnedQty = +(Number(p.line.returnedQty || 0) + p.rq).toFixed(3);
+    const it = getItem(p.line.itemId);
+    if (it) {
+      it.stock = +(it.stock + p.rq).toFixed(2);
+      queueStockDelta(it.id, Number(p.rq));
+    }
+    retLines.push({
+      itemId: p.line.itemId, name: p.line.name, hsn: p.hsn, unit: p.unit,
+      taxRate: p.taxRate, qty: p.rq, taxable: p.taxable, tax: p.tax, amount: p.amount
+    });
+  });
 
   retTaxable = +retTaxable.toFixed(2);
   retTax = +retTax.toFixed(2);
@@ -673,64 +710,90 @@ function processSalesReturn(invId) {
   const retSgst = interState ? 0 : +(retTax - retCgst).toFixed(2);
   const retIgst = interState ? retTax : 0;
 
-  const mode = document.getElementById('ret-mode').value;
   inv.status = allReturned ? 'Returned' : 'Partially Returned';
 
-  // Reduce pending due FIRST so due bills are NEVER double-refunded
   const cust = getCust(inv.customerId);
-  let dueReduce = 0;
-  if (Number(inv.balanceDue || 0) > 0) {
-    dueReduce = Math.min(Number(inv.balanceDue), refundAmt);
-    dueReduce = +dueReduce.toFixed(2);
-    inv.balanceDue = Math.max(0, +(Number(inv.balanceDue) - dueReduce).toFixed(2));
-    if (allReturned && inv.balanceDue > 0 && inv.balanceDue <= 1) {
-      dueReduce = +(dueReduce + inv.balanceDue).toFixed(2);
-      inv.balanceDue = 0;
-    }
-    if (cust.id !== 'c0' && dueReduce > 0) {
+  let custDirty = false;
+  if (dueReduce > 0) {
+    inv.balanceDue = Math.max(0, +(Number(inv.balanceDue || 0) - dueReduce).toFixed(2));
+    if (cust.id !== 'c0') {
       cust.receivables = Math.max(0, +(Number(cust.receivables || 0) - dueReduce).toFixed(2));
-      dirtyHints.push(['customers', cust.id]);
+      custDirty = true;
     }
   }
 
-  // Only refund/credit the amount ABOVE what was waived from balanceDue
-  const netPayout = Math.max(0, +(refundAmt - dueReduce).toFixed(2));
+  // Claw back proportional loyalty points earned on this invoice
+  let loyaltyReversed = 0;
+  if (cust.id !== 'c0') {
+    const totalEarned = inv.loyaltyEarned !== undefined
+      ? Number(inv.loyaltyEarned || 0)
+      : (st.store.loyaltyEarnPct > 0 && Number(s.total || 0) > 0
+          ? Math.floor(Math.max(0, Number(inv.paidAmount || 0)) * (st.store.loyaltyEarnPct / 100))
+          : 0);
+    const prevReversed = Number(inv.loyaltyReversed || 0);
+    const remainingEarned = Math.max(0, totalEarned - prevReversed);
+    if (remainingEarned > 0) {
+      const origTotal = Number(s.total || 0);
+      const totalRetSoFar = +(prevReturnedTotal + refundAmt).toFixed(2);
+      const targetRemaining = allReturned || origTotal <= 0
+        ? 0
+        : Math.floor(totalEarned * Math.max(0, (origTotal - totalRetSoFar) / origTotal));
+      loyaltyReversed = Math.max(0, remainingEarned - targetRemaining);
+      if (loyaltyReversed > 0) {
+        cust.loyalty = Math.max(0, +(Number(cust.loyalty || 0) - loyaltyReversed).toFixed(2));
+        inv.loyaltyReversed = +(prevReversed + loyaltyReversed).toFixed(2);
+        custDirty = true;
+      }
+    }
+  }
+
+  const srId = genDocId('SR-');
+  let cashRefundRecorded = 0;
+  let refundSessionId = '';
+  let creditNoteId = '';
+
   if (netPayout > 0) {
     inv.paidAmount = Math.max(0, +(Number(inv.paidAmount || 0) - netPayout).toFixed(2));
     if (mode === 'Credit Note') {
-      const cnId = genDocId('CN-');
+      creditNoteId = genDocId('CN-');
       st.creditNotes.unshift({
-        id: cnId, date: todayStr(), dateISO: todayISO(),
+        id: creditNoteId, returnId: srId, date: todayStr(), dateISO: todayISO(),
         customerId: cust.id, customer: cust.name, invoice: inv.id,
         amount: netPayout, balance: netPayout, status: 'Open'
       });
       if (cust.id !== 'c0') {
         cust.credits = +(Number(cust.credits || 0) + netPayout).toFixed(2);
-        dirtyHints.push(['customers', cust.id]);
+        custDirty = true;
       }
-      dirtyHints.push(['creditNotes', cnId]);
-    } else if (openSession()) {
-      const ses = openSession();
-      ses.cashRefunds = +(Number(ses.cashRefunds || 0) + netPayout).toFixed(2);
-      ses.activities.unshift({
+      dirtyHints.push(['creditNotes', creditNoteId]);
+    } else if (activeSes) {
+      cashRefundRecorded = netPayout;
+      refundSessionId = activeSes.id;
+      activeSes.cashRefunds = +(Number(activeSes.cashRefunds || 0) + netPayout).toFixed(2);
+      activeSes.activities.unshift({
         time: new Date().toLocaleTimeString(),
         type: 'Cash Refund',
         reason: `Return for ${inv.id}`,
         amount: netPayout
       });
-      dirtyHints.push(['sessions', ses.id]);
+      dirtyHints.push(['sessions', activeSes.id]);
     }
   }
+
+  if (custDirty) dirtyHints.push(['customers', cust.id]);
 
   const settlementLabel = netPayout <= 0
     ? 'Due Adjusted'
     : (dueReduce > 0 ? `Due Adjusted (${fmt(dueReduce)}) + ${mode} (${fmt(netPayout)})` : mode);
 
-  const srId = genDocId('SR-');
   st.returns.unshift({
     id: srId, invId: inv.id, date: todayStr(), dateISO: todayISO(),
-    customer: inv.customerName, mode: settlementLabel,
+    customer: inv.customerName, customerGstin: inv.customerGstin || '',
+    customerState: inv.customerState || st.store.state || '',
+    interState, mode: settlementLabel,
     amount: refundAmt, dueAdjusted: dueReduce, payout: netPayout,
+    cashRefund: cashRefundRecorded, sessionId: refundSessionId, creditNoteId,
+    loyaltyReversed, voided: false,
     taxable: retTaxable, cgst: retCgst, sgst: retSgst, igst: retIgst, taxSum: retTax,
     items: retLines
   });
@@ -738,7 +801,7 @@ function processSalesReturn(invId) {
 
   closeModal();
   render(dirtyHints);
-  toast(`Return ${srId}: Total ${fmt(refundAmt)}${dueReduce > 0 ? ` (Due -${fmt(dueReduce)}, Refund ${fmt(netPayout)})` : ''}`, 'ok');
+  toast(`Return ${srId}: Total ${fmt(refundAmt)}${dueReduce > 0 ? ` (Due -${fmt(dueReduce)}, Refund ${fmt(netPayout)})` : ''}${loyaltyReversed > 0 ? ` • -${loyaltyReversed} pts` : ''}`, 'ok');
 }
 
 function voidInvoice(invId) {
@@ -747,7 +810,7 @@ function voidInvoice(invId) {
   }
   const inv = st.invoices.find(i => i.id === invId);
   if (!inv || inv.status === 'Void') return;
-  if (!confirm(`Void invoice ${inv.id}? This restores stock and reverses dues, credits, and loyalty points.`)) return;
+  if (!confirm(`Void invoice ${inv.id}? This restores stock and reverses dues, credits, loyalty points, and prior return refunds.`)) return;
   const dirtyHints = [['invoices', inv.id]];
   const s = inv.summary || {};
 
@@ -761,23 +824,65 @@ function voidInvoice(invId) {
   });
 
   const cust = getCust(inv.customerId);
+  let custDirty = false;
+
+  // Reverse any returns made on this invoice so drawer cash refunds & credit notes aren't double-subtracted
+  const invReturns = (st.returns || []).filter(r => r.invId === inv.id && !r.voided);
+  invReturns.forEach(r => {
+    r.voided = true;
+    dirtyHints.push(['returns', r.id]);
+
+    const rCash = r.cashRefund !== undefined
+      ? Number(r.cashRefund || 0)
+      : (String(r.mode || '').includes('Cash') ? Number(r.payout ?? r.amount ?? 0) : 0);
+    if (rCash > 0) {
+      const ses = st.sessions.find(x => x.id === (r.sessionId || inv.sessionId));
+      if (ses) {
+        ses.cashRefunds = Math.max(0, +(Number(ses.cashRefunds || 0) - rCash).toFixed(2));
+        ses.activities.unshift({
+          time: new Date().toLocaleTimeString(),
+          type: 'Void Refund Reversal',
+          reason: `Voided ${inv.id} (prev return ${r.id})`,
+          amount: rCash
+        });
+        dirtyHints.push(['sessions', ses.id]);
+      }
+    }
+
+    const cn = st.creditNotes.find(c => (r.creditNoteId && c.id === r.creditNoteId) || (c.invoice === inv.id && c.status !== 'Void'));
+    if (cn && cn.status !== 'Void') {
+      if (cust && cust.id !== 'c0' && Number(cn.balance || 0) > 0) {
+        cust.credits = Math.max(0, +(Number(cust.credits || 0) - Number(cn.balance || 0)).toFixed(2));
+        custDirty = true;
+      }
+      cn.balance = 0;
+      cn.status = 'Void';
+      dirtyHints.push(['creditNotes', cn.id]);
+    }
+  });
+
   if (cust && cust.id !== 'c0') {
     if (Number(inv.balanceDue || 0) > 0) {
       cust.receivables = Math.max(0, +(Number(cust.receivables || 0) - Number(inv.balanceDue)).toFixed(2));
+      custDirty = true;
     }
     if (Number(s.creditUsed || 0) > 0) {
       cust.credits = +(Number(cust.credits || 0) + Number(s.creditUsed)).toFixed(2);
+      custDirty = true;
     }
     const loyUsed = Number(s.loyaltyUsed || 0);
-    const loyEarned = inv.loyaltyEarned !== undefined
+    const totalEarned = inv.loyaltyEarned !== undefined
       ? Number(inv.loyaltyEarned || 0)
       : (st.store.loyaltyEarnPct > 0 && Number(inv.paidAmount || 0) > 0
           ? Math.floor(Number(inv.paidAmount) * (st.store.loyaltyEarnPct / 100))
           : 0);
-    if (loyUsed > 0 || loyEarned > 0) {
-      cust.loyalty = Math.max(0, +(Number(cust.loyalty || 0) + loyUsed - loyEarned).toFixed(2));
+    const remainingEarned = Math.max(0, totalEarned - Number(inv.loyaltyReversed || 0));
+    if (loyUsed > 0 || remainingEarned > 0) {
+      cust.loyalty = Math.max(0, +(Number(cust.loyalty || 0) + loyUsed - remainingEarned).toFixed(2));
+      inv.loyaltyReversed = totalEarned;
+      custDirty = true;
     }
-    dirtyHints.push(['customers', cust.id]);
+    if (custDirty) dirtyHints.push(['customers', cust.id]);
   }
   inv.balanceDue = 0;
   inv.paidAmount = 0;

@@ -50,18 +50,10 @@ function computeGstCaData() {
   };
 
   const periodInvs = (st.invoices || []).filter(i => matchRange(parseAnyDateISO(i.dateISO, i.date)));
-  const validInvs = periodInvs.filter(i => i.status !== 'Void' && i.status !== 'Returned');
+  // Under GST rules, keep ALL non-Void original sales in their invoice month; report returns as Credit Notes in the return month
+  const validInvs = periodInvs.filter(i => i.status !== 'Void');
   const voidInvs = periodInvs.filter(i => i.status === 'Void');
 
-  // 1. GSTR-1 Sales Register (B2B + B2C)
-  let outTaxable = 0, outCgst = 0, outSgst = 0, outIgst = 0, outTotal = 0;
-  let b2bCount = 0, b2bTotal = 0, b2cCount = 0, b2cTotal = 0;
-
-  const salesHeaders = [
-    'Invoice No', 'Invoice Date', 'Type (B2B/B2C)', 'Status', 'Customer Name',
-    'Customer GSTIN', 'Place of Supply', 'Taxable Value', 'CGST', 'SGST', 'IGST',
-    'Total GST', 'Round Off', 'Invoice Total'
-  ];
   function getInvBillDiscFactor(s) {
     let pct = Number(s.billDiscPct);
     if (!Number.isFinite(pct)) {
@@ -71,79 +63,107 @@ function computeGstCaData() {
     return 1 - Math.min(100, Math.max(0, pct)) / 100;
   }
 
-  function calcNetInvoiceForGst(inv) {
-    const s = inv.summary || {};
-    const isVoid = inv.status === 'Void';
-    const isRet = inv.status === 'Returned';
-    if (isVoid || isRet) {
-      return { taxable: 0, cgst: 0, sgst: 0, igst: 0, taxSum: 0, roundOff: 0, total: 0 };
-    }
-    const hasPartialRet = (inv.items || []).some(l => Number(l.returnedQty || 0) > 0);
-    if (!hasPartialRet) {
-      return {
-        taxable: Number(s.subTotal || 0),
-        cgst: Number(s.cgst || 0),
-        sgst: Number(s.sgst || 0),
-        igst: Number(s.igst || 0),
-        taxSum: Number(s.taxSum || 0),
-        roundOff: Number(s.roundOff || 0),
-        total: Number(s.total || 0)
-      };
-    }
-    // Recompute net taxable, GST, and total from remaining unreturned quantities
-    const interState = Boolean(s.interState);
-    const taxIncl = Boolean(s.taxInclusive);
-    const billDiscFactor = getInvBillDiscFactor(s);
-    let netTaxable = 0, netTax = 0;
-    (inv.items || []).forEach(l => {
-      const netQty = Math.max(0, Number(l.qty || 0) - Number(l.returnedQty || 0));
-      if (netQty <= 0) return;
-      const rateTax = Math.max(0, Number(l.taxRate || 0));
-      const discPct = Math.min(100, Math.max(0, Number(l.discPct || 0)));
-      const lineNet = netQty * Number(l.rate || 0) * (1 - discPct / 100) * billDiscFactor;
-      if (taxIncl) {
-        const tx = lineNet / (1 + rateTax / 100);
-        netTaxable += tx;
-        netTax += (lineNet - tx);
-      } else {
-        netTaxable += lineNet;
-        netTax += lineNet * (rateTax / 100);
-      }
-    });
-    const taxable = +netTaxable.toFixed(2);
-    const taxSum = +netTax.toFixed(2);
-    const cgst = interState ? 0 : +(taxSum / 2).toFixed(2);
-    const sgst = interState ? 0 : +(taxSum - cgst).toFixed(2);
-    const igst = interState ? taxSum : 0;
-    const total = +(taxable + taxSum).toFixed(2);
-    return { taxable, cgst, sgst, igst, taxSum, roundOff: 0, total };
-  }
+  // 1. GSTR-1 Outward Sales Register (B2B + B2C) — original invoice values preserved in invoice month
+  let grossTaxable = 0, grossCgst = 0, grossSgst = 0, grossIgst = 0, grossTotal = 0;
+  let b2bCount = 0, b2bTotal = 0, b2cCount = 0, b2cTotal = 0;
 
+  const salesHeaders = [
+    'Invoice No', 'Invoice Date', 'Type (B2B/B2C)', 'Status', 'Customer Name',
+    'Customer GSTIN', 'Place of Supply', 'Taxable Value', 'CGST', 'SGST', 'IGST',
+    'Total GST', 'Round Off', 'Invoice Total'
+  ];
   const salesRows = periodInvs.map(inv => {
+    const s = inv.summary || {};
     const gstin = String(inv.customerGstin || '').trim().toUpperCase();
     const isB2B = gstin.length >= 15;
-    const net = calcNetInvoiceForGst(inv);
+    const isVoid = inv.status === 'Void';
+    const taxable = isVoid ? 0 : Number(s.subTotal || 0);
+    const cgst = isVoid ? 0 : Number(s.cgst || 0);
+    const sgst = isVoid ? 0 : Number(s.sgst || 0);
+    const igst = isVoid ? 0 : Number(s.igst || 0);
+    const taxSum = isVoid ? 0 : Number(s.taxSum || 0);
+    const roundOff = isVoid ? 0 : Number(s.roundOff || 0);
+    const total = isVoid ? 0 : Number(s.total || 0);
 
-    if (inv.status !== 'Void' && inv.status !== 'Returned') {
-      outTaxable += net.taxable;
-      outCgst += net.cgst;
-      outSgst += net.sgst;
-      outIgst += net.igst;
-      outTotal += net.total;
-      if (isB2B) { b2bCount++; b2bTotal += net.total; }
-      else { b2cCount++; b2cTotal += net.total; }
+    if (!isVoid) {
+      grossTaxable += taxable;
+      grossCgst += cgst;
+      grossSgst += sgst;
+      grossIgst += igst;
+      grossTotal += total;
+      if (isB2B) { b2bCount++; b2bTotal += total; }
+      else { b2cCount++; b2cTotal += total; }
     }
 
     return [
       inv.id, parseAnyDateISO(inv.dateISO, inv.date) || inv.date,
       isB2B ? 'B2B' : 'B2C', inv.status, inv.customerName || 'Walk-in Customer',
       gstin, inv.customerState || st.store.state || '',
-      net.taxable.toFixed(2), net.cgst.toFixed(2), net.sgst.toFixed(2), net.igst.toFixed(2),
-      net.taxSum.toFixed(2), net.roundOff.toFixed(2), net.total.toFixed(2)
+      taxable.toFixed(2), cgst.toFixed(2), sgst.toFixed(2), igst.toFixed(2),
+      taxSum.toFixed(2), roundOff.toFixed(2), total.toFixed(2)
     ];
   });
 
-  // 2. HSN-Wise Sales Summary (GSTR-1 Table 12)
+  // 3. Returns & Credit Notes in THIS filing period (GSTR-1 Table 9B CDNR / B2CS adjustment)
+  const periodReturns = (st.returns || []).filter(r => !r.voided && matchRange(parseAnyDateISO(r.dateISO, r.date)));
+  let retTaxableSum = 0, retCgstSum = 0, retSgstSum = 0, retIgstSum = 0, totalReturns = 0;
+
+  function calcReturnTaxSplit(r) {
+    const orig = (st.invoices || []).find(i => i.id === r.invId);
+    const os = orig?.summary || {};
+    const interState = r.interState !== undefined ? Boolean(r.interState) : Boolean(os.interState);
+    if (r.taxable !== undefined && r.taxSum !== undefined) {
+      const taxSum = Number(r.taxSum || 0);
+      const cgst = r.cgst !== undefined ? Number(r.cgst) : (interState ? 0 : +(taxSum / 2).toFixed(2));
+      const sgst = r.sgst !== undefined ? Number(r.sgst) : (interState ? 0 : +(taxSum - cgst).toFixed(2));
+      const igst = r.igst !== undefined ? Number(r.igst) : (interState ? taxSum : 0);
+      return { taxable: Number(r.taxable || 0), cgst, sgst, igst, taxSum, total: Number(r.amount || 0), interState };
+    }
+    // Fallback for legacy returns without saved tax breakdown
+    const amt = Number(r.amount || 0);
+    const origTot = Number(os.total || 0);
+    const ratio = origTot > 0 ? Math.min(1, amt / origTot) : 0;
+    const taxSum = +(Number(os.taxSum || 0) * ratio).toFixed(2);
+    const taxable = +(amt - taxSum).toFixed(2);
+    const cgst = interState ? 0 : +(taxSum / 2).toFixed(2);
+    const sgst = interState ? 0 : +(taxSum - cgst).toFixed(2);
+    const igst = interState ? taxSum : 0;
+    return { taxable, cgst, sgst, igst, taxSum, total: amt, interState };
+  }
+
+  const retHeaders = [
+    'Credit Note / Return No', 'Return Date', 'Type (CDNR/B2CS)', 'Original Invoice No',
+    'Customer Name', 'Customer GSTIN', 'Settlement Mode',
+    'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total GST', 'Credit Note Total'
+  ];
+  const retRows = periodReturns.map(r => {
+    const orig = (st.invoices || []).find(i => i.id === r.invId);
+    const gstin = String(r.customerGstin || orig?.customerGstin || '').trim().toUpperCase();
+    const cnType = gstin.length >= 15 ? 'CDNR (B2B)' : 'B2CS Adj';
+    const sp = calcReturnTaxSplit(r);
+
+    retTaxableSum += sp.taxable;
+    retCgstSum += sp.cgst;
+    retSgstSum += sp.sgst;
+    retIgstSum += sp.igst;
+    totalReturns += sp.total;
+
+    return [
+      r.id, parseAnyDateISO(r.dateISO, r.date) || r.date, cnType, r.invId || '',
+      r.customer || orig?.customerName || '', gstin, r.mode || '',
+      sp.taxable.toFixed(2), sp.cgst.toFixed(2), sp.sgst.toFixed(2), sp.igst.toFixed(2),
+      sp.taxSum.toFixed(2), sp.total.toFixed(2)
+    ];
+  });
+
+  // Net outward supply for THIS filing period = Period Invoices - Period Credit Notes
+  const outTaxable = +(grossTaxable - retTaxableSum).toFixed(2);
+  const outCgst = +(grossCgst - retCgstSum).toFixed(2);
+  const outSgst = +(grossSgst - retSgstSum).toFixed(2);
+  const outIgst = +(grossIgst - retIgstSum).toFixed(2);
+  const outTotal = +(grossTotal - totalReturns).toFixed(2);
+
+  // 2. HSN-Wise Sales Summary (GSTR-1 Table 12): Period Sales minus Period Returns
   const hsnMap = {};
   validInvs.forEach(inv => {
     const s = inv.summary || {};
@@ -152,14 +172,14 @@ function computeGstCaData() {
     const billDiscFactor = getInvBillDiscFactor(s);
 
     (inv.items || []).forEach(l => {
-      const netQty = Math.max(0, Number(l.qty || 0) - Number(l.returnedQty || 0));
-      if (netQty <= 0) return;
+      const qty = Math.max(0, Number(l.qty || 0));
+      if (qty <= 0) return;
       const itemObj = getItem(l.itemId);
       const hsn = String(l.hsn || itemObj?.hsn || 'NA').trim() || 'NA';
       const unit = String(l.unit || itemObj?.unit || 'PCS').trim() || 'PCS';
       const rateTax = Math.max(0, Number(l.taxRate || 0));
       const discPct = Math.min(100, Math.max(0, Number(l.discPct || 0)));
-      const lineNet = netQty * Number(l.rate || 0) * (1 - discPct / 100) * billDiscFactor;
+      const lineNet = qty * Number(l.rate || 0) * (1 - discPct / 100) * billDiscFactor;
 
       let taxable, lineTax;
       if (taxIncl) {
@@ -177,7 +197,7 @@ function computeGstCaData() {
       if (!hsnMap[key]) {
         hsnMap[key] = { hsn, desc: l.name, unit, taxRate: rateTax, qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 };
       }
-      hsnMap[key].qty += netQty;
+      hsnMap[key].qty += qty;
       hsnMap[key].taxable += taxable;
       hsnMap[key].cgst += cgst;
       hsnMap[key].sgst += sgst;
@@ -186,40 +206,73 @@ function computeGstCaData() {
     });
   });
 
-  const hsnHeaders = ['HSN/SAC', 'Sample Description', 'Unit', 'GST Rate %', 'Total Qty', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total Value'];
+  // Subtract returns that occurred IN THIS FILING PERIOD from HSN Table 12
+  periodReturns.forEach(r => {
+    const orig = (st.invoices || []).find(i => i.id === r.invId);
+    const interState = r.interState !== undefined ? Boolean(r.interState) : Boolean(orig?.summary?.interState);
+    (r.items || []).forEach(rl => {
+      const rq = Math.max(0, Number(rl.qty || 0));
+      if (rq <= 0) return;
+      const itemObj = getItem(rl.itemId);
+      const origLine = (orig?.items || []).find(x => x.itemId === rl.itemId);
+      const hsn = String(rl.hsn || origLine?.hsn || itemObj?.hsn || 'NA').trim() || 'NA';
+      const unit = String(rl.unit || origLine?.unit || itemObj?.unit || 'PCS').trim() || 'PCS';
+      const rateTax = Math.max(0, Number(rl.taxRate ?? origLine?.taxRate ?? itemObj?.taxRate ?? 0));
+      const amt = Number(rl.amount || 0);
+      const taxable = rl.taxable !== undefined ? Number(rl.taxable) : (amt / (1 + rateTax / 100));
+      const lineTax = rl.tax !== undefined ? Number(rl.tax) : (amt - taxable);
+      const cgst = interState ? 0 : lineTax / 2;
+      const sgst = interState ? 0 : lineTax / 2;
+      const igst = interState ? lineTax : 0;
+
+      const key = `${hsn}|${unit}|${rateTax}`;
+      if (!hsnMap[key]) {
+        hsnMap[key] = { hsn, desc: rl.name || 'Returned Item', unit, taxRate: rateTax, qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 };
+      }
+      hsnMap[key].qty -= rq;
+      hsnMap[key].taxable -= taxable;
+      hsnMap[key].cgst -= cgst;
+      hsnMap[key].sgst -= sgst;
+      hsnMap[key].igst -= igst;
+      hsnMap[key].total -= (taxable + lineTax);
+    });
+  });
+
+  const hsnHeaders = ['HSN/SAC', 'Sample Description', 'Unit', 'GST Rate %', 'Net Qty', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total Value'];
   const hsnRows = Object.values(hsnMap)
+    .filter(h => Math.abs(h.qty) > 0.0001 || Math.abs(h.total) > 0.005)
     .sort((a, b) => a.hsn.localeCompare(b.hsn))
     .map(h => [
       h.hsn, h.desc, h.unit, h.taxRate.toFixed(1), h.qty.toFixed(2),
       h.taxable.toFixed(2), h.cgst.toFixed(2), h.sgst.toFixed(2), h.igst.toFixed(2), h.total.toFixed(2)
     ]);
 
-  // 3. Returns & Credit Notes
-  const periodReturns = (st.returns || []).filter(r => matchRange(parseAnyDateISO(r.dateISO, r.date)));
-  const retHeaders = ['Return No', 'Return Date', 'Original Invoice No', 'Customer Name', 'Customer GSTIN', 'Settlement Mode', 'Returned Amount'];
-  const retRows = periodReturns.map(r => {
-    const orig = (st.invoices || []).find(i => i.id === r.invId);
-    return [
-      r.id, parseAnyDateISO(r.dateISO, r.date) || r.date, r.invId || '',
-      r.customer || orig?.customerName || '', orig?.customerGstin || '',
-      r.mode || '', Number(r.amount || 0).toFixed(2)
-    ];
-  });
-  const totalReturns = periodReturns.reduce((s, r) => s + Number(r.amount || 0), 0);
-
   // 4. Document Summary (GSTR-1 Table 13)
   const invIdsChrono = [...periodInvs].reverse().map(i => i.id);
-  const docHeaders = ['Document Type', 'Period', 'Sr. No. From', 'Sr. No. To', 'Total Issued', 'Cancelled / Void', 'Net Valid Issued', 'Cancelled Invoice Numbers'];
-  const docRows = [[
-    'Invoices for Outward Supply',
-    (from || to) ? `${from || 'Start'} to ${to || 'End'}` : 'All Time',
-    invIdsChrono[0] || '-',
-    invIdsChrono[invIdsChrono.length - 1] || '-',
-    String(periodInvs.length),
-    String(voidInvs.length),
-    String(periodInvs.length - voidInvs.length),
-    voidInvs.map(v => v.id).join('; ') || 'None'
-  ]];
+  const retIdsChrono = [...periodReturns].reverse().map(r => r.id);
+  const docHeaders = ['Document Type', 'Period', 'Sr. No. From', 'Sr. No. To', 'Total Issued', 'Cancelled / Void', 'Net Valid Issued', 'Cancelled Numbers'];
+  const docRows = [
+    [
+      'Invoices for Outward Supply',
+      (from || to) ? `${from || 'Start'} to ${to || 'End'}` : 'All Time',
+      invIdsChrono[0] || '-',
+      invIdsChrono[invIdsChrono.length - 1] || '-',
+      String(periodInvs.length),
+      String(voidInvs.length),
+      String(periodInvs.length - voidInvs.length),
+      voidInvs.map(v => v.id).join('; ') || 'None'
+    ],
+    [
+      'Credit Notes (Sales Returns)',
+      (from || to) ? `${from || 'Start'} to ${to || 'End'}` : 'All Time',
+      retIdsChrono[0] || '-',
+      retIdsChrono[retIdsChrono.length - 1] || '-',
+      String(periodReturns.length),
+      '0',
+      String(periodReturns.length),
+      'None'
+    ]
+  ];
 
   // 5. Purchase Register (ITC / GSTR-2B Matching)
   const periodBills = (st.bills || []).filter(b => b.status !== 'Void' && b.status !== 'Draft' && matchRange(parseAnyDateISO(b.dateISO, b.date)));
