@@ -3,6 +3,7 @@ const LOCAL_PREFIX = 'retail_pos_v5_';
 const SAVED_USER_KEY = 'retail_pos_logged_user_v5';
 const LINKED_STORE_KEY = 'retail_pos_linked_store_uid';
 const LOCAL_API_KEY = 'retail_pos_gst_apikey_local';
+const SYNC_QUEUE_PREFIX = 'retail_pos_sync_queue_v1_';
 
 let IS_SALESPERSON_APP = new URLSearchParams(window.location.search).get('app') === 'salesperson';
 let currentUser = null;
@@ -31,6 +32,50 @@ const GST_STATES = {
 
 function normState(s) {
   return String(s || '').trim().toLowerCase().replace(/[^a-z]/g, '');
+}
+
+function gstStateCode(stateName) {
+  const n = normState(stateName);
+  if (!n) return '';
+  const entry = Object.entries(GST_STATES).find(([, v]) => normState(v) === n);
+  return entry ? entry[0] : '';
+}
+
+function formatPlaceOfSupply(stateName) {
+  const s = String(stateName || st?.store?.state || '').trim();
+  if (!s) return '-';
+  const code = gstStateCode(s);
+  return code ? `${s} (${code})` : s;
+}
+
+function getFinancialYearCode(d = new Date()) {
+  const y = d.getFullYear();
+  const startY = d.getMonth() >= 3 ? y : y - 1;
+  const endY = startY + 1;
+  return `${String(startY % 100).padStart(2, '0')}${String(endY % 100).padStart(2, '0')}`;
+}
+
+// GST Rule 46(b): Consecutive serial number <= 16 chars per FY + counter
+function genInvoiceNo() {
+  const fy = getFinancialYearCode(new Date());
+  const pfx = (st?.store?.prefix || 'INV').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 3) || 'INV';
+  const cc = (st?.store?.counterCode || 'C1').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 2) || 'C1';
+  const seriesPrefix = `${pfx}${cc}/${fy}/`;
+  const seqKey = `${fy}:${cc}`;
+  st.store.invSeqMap = st.store.invSeqMap || {};
+  let maxSeq = Number(st.store.invSeqMap[seqKey] || 0);
+  (st.invoices || []).forEach(inv => {
+    const id = String(inv?.id || '');
+    if (id.startsWith(seriesPrefix)) {
+      const tail = parseInt(id.slice(seriesPrefix.length), 10);
+      if (Number.isFinite(tail) && tail > maxSeq) maxSeq = tail;
+    }
+  });
+  const nextSeq = maxSeq + 1;
+  st.store.invSeqMap[seqKey] = nextSeq;
+  const seqStr = String(nextSeq).padStart(4, '0');
+  const full = `${seriesPrefix}${seqStr}`;
+  return full.length <= 16 ? full : `${pfx.slice(0, 2)}${cc}/${fy}/${seqStr}`.slice(0, 16);
 }
 
 function stateOptionsHtml(selectedState) {
@@ -84,7 +129,7 @@ function defaultState() {
       cashier: '', cashierPin: '', cashierRole: 'Owner',
       address: '', phone: '', gstin: '', state: 'West Bengal',
       prefix: 'INV-', receiptPaper: '80mm', footer: 'Thank you for shopping with us!',
-      allowNegativeStock: false, loyaltyEarnPct: 1,
+      allowNegativeStock: false, loyaltyEarnPct: 1, invSeqMap: {},
       gstApiProvider: 'gstinapi',
       _updatedAt: 0
     },
@@ -142,22 +187,121 @@ function loadLocal(uid) {
         merged.posTabs = [blankInvoiceTab('pt-1', 'Sales Invoice')];
         merged.activePosTabId = 'pt-1';
       }
+      loadSyncQueue(uid);
       return merged;
     }
   } catch (e) {}
+  loadSyncQueue(uid);
   return defaultState();
 }
 
 const dirtyRecords = new Set();
 const deletedRecords = [];
+const pendingStockDeltas = {};
+let syncInFlight = false;
+let syncQueuedAgain = false;
+
+function syncQueueKey(uid) {
+  return SYNC_QUEUE_PREFIX + (uid || currentUser?.uid || 'guest');
+}
+
+function hasPendingSync() {
+  return dirtyRecords.size > 0 || deletedRecords.length > 0 || Object.keys(pendingStockDeltas).length > 0;
+}
+
+function persistSyncQueue(uid = currentUser?.uid) {
+  if (!uid) return;
+  try {
+    localStorage.setItem(syncQueueKey(uid), JSON.stringify({
+      dirty: Array.from(dirtyRecords),
+      deleted: deletedRecords,
+      stockDeltas: pendingStockDeltas
+    }));
+  } catch (_) {}
+}
+
+function loadSyncQueue(uid) {
+  dirtyRecords.clear();
+  deletedRecords.length = 0;
+  Object.keys(pendingStockDeltas).forEach(k => delete pendingStockDeltas[k]);
+  if (!uid) return;
+  try {
+    const raw = localStorage.getItem(syncQueueKey(uid));
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed.dirty)) parsed.dirty.forEach(k => { if (k) dirtyRecords.add(String(k)); });
+    if (Array.isArray(parsed.deleted)) {
+      parsed.deleted.forEach(d => {
+        if (d && d.colName && d.id) deletedRecords.push({ colName: String(d.colName), id: String(d.id) });
+        else if (Array.isArray(d) && d[0] && d[1]) deletedRecords.push({ colName: String(d[0]), id: String(d[1]) });
+      });
+    }
+    if (parsed.stockDeltas && typeof parsed.stockDeltas === 'object') {
+      Object.entries(parsed.stockDeltas).forEach(([k, v]) => {
+        const n = Number(v);
+        if (k && Number.isFinite(n) && Math.abs(n) > 0.0001) pendingStockDeltas[k] = n;
+      });
+    }
+    cloudHasPending = hasPendingSync();
+  } catch (_) {}
+}
 
 function markDirty(collectionName, id) {
   if (id) dirtyRecords.add(`${collectionName}:${id}`);
 }
+
 function markDeleted(collectionName, id) {
-  if (id) {
-    dirtyRecords.delete(`${collectionName}:${id}`);
-    deletedRecords.push({ colName: collectionName, id: String(id) });
+  if (!collectionName || !id) return;
+  const sid = String(id);
+  dirtyRecords.delete(`${collectionName}:${sid}`);
+  if (!deletedRecords.some(d => d.colName === collectionName && d.id === sid)) {
+    deletedRecords.push({ colName: collectionName, id: sid });
+  }
+  persistSyncQueue();
+}
+
+function queueStockDelta(itemId, deltaQty) {
+  if (!itemId || !Number.isFinite(Number(deltaQty)) || Number(deltaQty) === 0) return;
+  const id = String(itemId);
+  const next = +((Number(pendingStockDeltas[id]) || 0) + Number(deltaQty)).toFixed(3);
+  if (Math.abs(next) < 0.0001) delete pendingStockDeltas[id];
+  else pendingStockDeltas[id] = next;
+  persistSyncQueue();
+}
+
+function safeWriteLocal(uid, stateObj) {
+  if (!uid) return true;
+  const serialized = JSON.stringify(stateObj);
+  try {
+    localStorage.setItem(localKey(uid), serialized);
+    return true;
+  } catch (e) {
+    // Strip bloated inline item images (>40KB) and retry so new bills are never lost
+    let trimmed = false;
+    try {
+      const compact = JSON.parse(serialized);
+      (compact.items || []).forEach(it => {
+        if (typeof it.img === 'string' && it.img.length > 40000) {
+          it.img = thumb((it.name || 'ITM').slice(0, 3).toUpperCase(), '#3f62e0');
+          trimmed = true;
+        }
+      });
+      if (trimmed) {
+        localStorage.setItem(localKey(uid), JSON.stringify(compact));
+        (stateObj.items || []).forEach(it => {
+          if (typeof it.img === 'string' && it.img.length > 40000) {
+            it.img = thumb((it.name || 'ITM').slice(0, 3).toUpperCase(), '#3f62e0');
+          }
+        });
+        toast('Local storage almost full: large item photos were trimmed to protect your bills.', 'warn');
+        return true;
+      }
+    } catch (_) {}
+    if (window.posAPI?.saveBackup) {
+      window.posAPI.saveBackup(serialized).catch(() => {});
+    }
+    toast('CRITICAL: Local storage is full! Emergency disk backup saved — export & archive old data immediately.', 'err');
+    return false;
   }
 }
 
@@ -165,20 +309,23 @@ function save(dirtyHints = []) {
   if (!currentUser) return;
   dirtyHints.forEach(([col, id]) => markDirty(col, id));
   if (Array.isArray(st.salespersons)) st.salespersons.forEach(x => { if (x && "password" in x) delete x.password; });
+  persistSyncQueue(currentUser.uid);
+
+  const ok = safeWriteLocal(currentUser.uid, st);
   const serialized = JSON.stringify(st);
 
-  try { localStorage.setItem(localKey(currentUser.uid), serialized); } catch (e) {}
-
-  // Debounce disk backups so UI navigation never triggers synchronous disk churn
   if (window.posAPI?.saveBackup) {
     clearTimeout(diskBackupTimer);
-    diskBackupTimer = setTimeout(() => {
+    if (!ok) {
       window.posAPI.saveBackup(serialized).catch(() => {});
-    }, 2000);
+    } else {
+      diskBackupTimer = setTimeout(() => {
+        window.posAPI.saveBackup(serialized).catch(() => {});
+      }, 2000);
+    }
   }
 
-  // Only schedule cloud sync when actual records or deletions are queued
-  if (window.fbBridge && !isApplyingRemote && (dirtyRecords.size > 0 || deletedRecords.length > 0)) {
+  if (window.fbBridge && !isApplyingRemote && hasPendingSync()) {
     cloudHasPending = true;
     refreshSyncBadge();
     clearTimeout(syncTimer);
@@ -192,23 +339,94 @@ async function flushDirtyToCloud(forceAll = false) {
     markDirty('settings', 'main');
     const cols = ['items','customers','salesOrders','invoices','customerPayments','returns','creditNotes','adjustments','vendors','purchaseOrders','purchaseReceives','bills','paymentsMade','vendorCredits','sessions','packages'];
     cols.forEach(c => (st[c] || []).forEach(r => { if (r && r.id && !(c === 'customers' && r.id === 'c0')) markDirty(c, r.id); }));
+    persistSyncQueue(currentUser.uid);
   }
-  if (dirtyRecords.size === 0 && deletedRecords.length === 0) {
+  if (!hasPendingSync()) {
     cloudHasPending = false;
     refreshSyncBadge();
     return;
   }
-  if (!navigator.onLine) { refreshSyncBadge(); return; }
-  try {
-    await window.fbBridge.syncRecords(currentUser.uid, st, dirtyRecords, deletedRecords, CLIENT_ID);
-    dirtyRecords.clear();
-    deletedRecords.length = 0;
-    cloudHasPending = false;
+  if (!navigator.onLine || String(currentUser.uid).startsWith('google_')) {
+    cloudHasPending = true;
     refreshSyncBadge();
+    return;
+  }
+  if (syncInFlight) {
+    syncQueuedAgain = true;
+    return;
+  }
+  syncInFlight = true;
+  let anyFailure = false;
+  try {
+    // 1. Flush queued atomic stock deltas safely (without double-applying)
+    const deltaEntries = Object.entries(pendingStockDeltas);
+    for (const [itemId, deltaQty] of deltaEntries) {
+      if (!deltaQty || Math.abs(deltaQty) < 0.0001) {
+        delete pendingStockDeltas[itemId];
+        continue;
+      }
+      try {
+        await window.fbBridge.adjustStockAtomic(currentUser.uid, itemId, deltaQty);
+        const cur = Number(pendingStockDeltas[itemId] || 0);
+        const rem = +(cur - deltaQty).toFixed(3);
+        if (Math.abs(rem) < 0.0001) delete pendingStockDeltas[itemId];
+        else pendingStockDeltas[itemId] = rem;
+      } catch (err) {
+        anyFailure = true;
+        console.warn('Queued stock delta retry later:', itemId, err?.message || err);
+      }
+    }
+
+    // 2. Flush dirty docs and deletions, removing ONLY those that succeeded
+    if (dirtyRecords.size > 0 || deletedRecords.length > 0) {
+      const dirtySnap = new Set(dirtyRecords);
+      const deletedSnap = deletedRecords.map(d => ({ colName: d.colName, id: d.id }));
+      const res = await window.fbBridge.syncRecords(currentUser.uid, st, dirtySnap, deletedSnap, CLIENT_ID);
+      if (res && Array.isArray(res.succeededDirty)) {
+        res.succeededDirty.forEach(k => dirtyRecords.delete(k));
+      }
+      if (res && Array.isArray(res.succeededDeletes)) {
+        const doneDel = new Set(res.succeededDeletes.map(d => `${d.colName}:${d.id}`));
+        for (let i = deletedRecords.length - 1; i >= 0; i--) {
+          if (doneDel.has(`${deletedRecords[i].colName}:${deletedRecords[i].id}`)) {
+            deletedRecords.splice(i, 1);
+          }
+        }
+      }
+      if ((res?.failedDirty?.length || 0) > 0 || (res?.failedDeletes?.length || 0) > 0) {
+        anyFailure = true;
+      }
+    }
+
+    persistSyncQueue(currentUser.uid);
+    cloudHasPending = hasPendingSync();
+    if (anyFailure) {
+      syncLabel = 'Sync Error';
+      syncState = 'err';
+      const chip = document.getElementById('sync-chip-el');
+      if (chip) {
+        chip.className = 'sync-chip err';
+        chip.innerHTML = `<span class="dot"></span><span>${esc(syncLabel)}</span>`;
+      }
+    } else {
+      refreshSyncBadge();
+    }
   } catch (err) {
+    persistSyncQueue(currentUser.uid);
+    cloudHasPending = hasPendingSync();
     syncLabel = 'Sync Error';
     syncState = 'err';
-    refreshSyncBadge();
+    const chip = document.getElementById('sync-chip-el');
+    if (chip) {
+      chip.className = 'sync-chip err';
+      chip.innerHTML = `<span class="dot"></span><span>${esc(syncLabel)}</span>`;
+    }
+  } finally {
+    syncInFlight = false;
+    if (syncQueuedAgain) {
+      syncQueuedAgain = false;
+      setTimeout(() => flushDirtyToCloud(), 400);
+    }
   }
 }
 
@@ -240,7 +458,10 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
 }
 function todayStr() { return new Date().toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }); }
-function todayISO() { return new Date().toISOString().slice(0, 10); }
+function localISO(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function todayISO() { return localISO(new Date()); }
 function activePosTab() { return st.posTabs.find(t => t.id === st.activePosTabId) || st.posTabs[0]; }
 function getCust(id) { return st.customers.find(c => c.id === id) || st.customers[0]; }
 function getVendor(id) { return st.vendors.find(v => v.id === id) || st.vendors[0]; }

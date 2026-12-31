@@ -144,7 +144,8 @@ window.fbBridge = {
   },
 
   async adjustStockAtomic(uid, itemId, deltaQty) {
-    if (!uid || !itemId || !deltaQty || String(uid).startsWith('google_') || !navigator.onLine) return;
+    if (!uid || !itemId || !deltaQty || String(uid).startsWith('google_')) return;
+    if (!navigator.onLine) throw new Error('Offline — stock update queued');
     const ref = doc(db, "stores", uid, "items", String(itemId));
     const cid = typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : 'pos';
     try {
@@ -155,19 +156,15 @@ window.fbBridge = {
       });
     } catch (err) {
       const localItem = typeof getItem === 'function' ? getItem(itemId) : null;
-      if (localItem) {
-        try {
-          const clean = JSON.parse(JSON.stringify(localItem));
-          if (typeof clean.img === 'string' && clean.img.length > 250000) delete clean.img;
-          clean._updatedAt = Date.now();
-          clean._clientId = cid;
-          await setDoc(ref, clean, { merge: true });
-          return;
-        } catch (e2) {
-          console.warn('Atomic stock setDoc fallback failed:', e2?.message || e2);
-        }
+      if (localItem && (err?.code === 'not-found' || String(err?.message || '').includes('No document'))) {
+        const clean = JSON.parse(JSON.stringify(localItem));
+        if (typeof clean.img === 'string' && clean.img.length > 250000) delete clean.img;
+        clean._updatedAt = Date.now();
+        clean._clientId = cid;
+        await setDoc(ref, clean, { merge: true });
+        return;
       }
-      console.warn('Atomic stock update fallback:', err?.message || err);
+      throw err;
     }
   },
 
@@ -177,52 +174,92 @@ window.fbBridge = {
   },
 
   async syncRecords(uid, stateObj, dirtySet, deletedList = [], clientId = 'pos') {
-    const writes = [];
+    const tasks = [];
     const pushAll = dirtySet.size === 0 && (!deletedList || deletedList.length === 0);
     const spOnly = typeof isSalespersonMode === 'function' && isSalespersonMode();
+    const succeededDirty = [];
+    const failedDirty = [];
+    const succeededDeletes = [];
+    const failedDeletes = [];
 
     if (!spOnly && (pushAll || dirtySet.has('settings:main'))) {
       const safeStore = Object.assign({}, stateObj.store);
       delete safeStore.gstApiKey;
-      writes.push(
-        setDoc(doc(db, "stores", uid, "meta", "settings"), {
+      tasks.push({
+        type: 'dirty',
+        key: 'settings:main',
+        promise: setDoc(doc(db, "stores", uid, "meta", "settings"), {
           store: safeStore,
           priceLists: stateObj.priceLists,
           compositeItems: stateObj.compositeItems,
           _clientId: clientId,
           _updatedAt: Date.now()
         }, { merge: true })
-      );
+      });
     }
 
     const allowedCols = spOnly ? STAFF_WRITE_COLLECTIONS : SYNCED_COLLECTIONS;
+    const seenKeys = new Set(['settings:main']);
     allowedCols.forEach(colName => {
       const arr = stateObj[colName] || [];
       arr.forEach(rec => {
         if (!rec || !rec.id || (colName === 'customers' && rec.id === 'c0')) return;
         const key = `${colName}:${rec.id}`;
         if (pushAll || dirtySet.has(key)) {
+          seenKeys.add(key);
           rec._updatedAt = Date.now();
           rec._clientId = clientId;
           const cleanRec = JSON.parse(JSON.stringify(rec));
           if (typeof cleanRec.img === 'string' && cleanRec.img.length > 250000) delete cleanRec.img;
-          writes.push(
-            setDoc(doc(db, "stores", uid, colName, String(rec.id)), cleanRec, { merge: true })
-              .catch(err => console.warn(`Sync failed (${colName}/${rec.id}):`, err?.message || err))
-          );
+          tasks.push({
+            type: 'dirty',
+            key,
+            promise: setDoc(doc(db, "stores", uid, colName, String(rec.id)), cleanRec, { merge: true })
+          });
         }
       });
     });
 
+    // Clear stale dirty keys whose records no longer exist locally (not blocked by staff permissions)
+    dirtySet.forEach(key => {
+      if (seenKeys.has(key)) return;
+      const colName = String(key).split(':')[0];
+      if (!spOnly || STAFF_WRITE_COLLECTIONS.includes(colName)) {
+        succeededDirty.push(key);
+      }
+    });
+
     if (!spOnly && Array.isArray(deletedList) && deletedList.length) {
-      deletedList.forEach(([colName, recId]) => {
+      deletedList.forEach(entry => {
+        const colName = Array.isArray(entry) ? entry[0] : entry?.colName;
+        const recId = Array.isArray(entry) ? entry[1] : entry?.id;
         if (colName && recId && SYNCED_COLLECTIONS.includes(colName)) {
-          writes.push(deleteDoc(doc(db, "stores", uid, colName, String(recId))).catch(() => {}));
+          tasks.push({
+            type: 'delete',
+            colName,
+            id: String(recId),
+            promise: deleteDoc(doc(db, "stores", uid, colName, String(recId)))
+          });
         }
       });
     }
 
-    if (writes.length) await Promise.allSettled(writes);
+    if (tasks.length) {
+      const settled = await Promise.allSettled(tasks.map(t => t.promise));
+      settled.forEach((res, idx) => {
+        const t = tasks[idx];
+        if (res.status === 'fulfilled') {
+          if (t.type === 'dirty') succeededDirty.push(t.key);
+          else succeededDeletes.push({ colName: t.colName, id: t.id });
+        } else {
+          console.warn(`Sync failed (${t.type} ${t.key || (t.colName + '/' + t.id)}):`, res.reason?.message || res.reason);
+          if (t.type === 'dirty') failedDirty.push(t.key);
+          else failedDeletes.push({ colName: t.colName, id: t.id });
+        }
+      });
+    }
+
+    return { succeededDirty, failedDirty, succeededDeletes, failedDeletes };
   },
 
   subscribeStore(uid, onUpdate, staffMode = false) {
@@ -273,7 +310,8 @@ window.subscribeStoreForUid = function(uid, staffMode = true) {
     }
     const changed = mergeRemoteRecords(colName, docs);
     if (changed) {
-      try { localStorage.setItem(localKey(uid), JSON.stringify(st)); } catch (_) {}
+      if (typeof safeWriteLocal === 'function') safeWriteLocal(uid, st);
+      else { try { localStorage.setItem(localKey(uid), JSON.stringify(st)); } catch (_) {} }
       if (st.store.setupDone || staffMode) {
         document.getElementById('setup-screen').classList.add('hidden');
         render();
@@ -312,6 +350,7 @@ function mergeRemoteRecords(colName, remoteDocs) {
   const localArr = st[colName] || [];
   remoteDocs.forEach(rDoc => {
     if (!rDoc || !rDoc.id || rDoc._clientId === CLIENT_ID) return;
+    if (Array.isArray(deletedRecords) && deletedRecords.some(d => d.colName === colName && d.id === String(rDoc.id))) return;
     const idx = localArr.findIndex(x => x.id === rDoc.id);
     if (idx === -1) {
       localArr.unshift(rDoc);
@@ -415,7 +454,7 @@ onAuthStateChanged(auth, async (user) => {
         refreshSyncBadge();
         render();
         window.subscribeStoreForUid(storeUid, true);
-        if (dirtyRecords.size > 0) flushDirtyToCloud();
+        if (typeof hasPendingSync === 'function' ? hasPendingSync() : dirtyRecords.size > 0) flushDirtyToCloud();
       } catch (err) {
         setAuthMsg(err?.message || 'Staff verification failed', true);
       }
@@ -424,7 +463,7 @@ onAuthStateChanged(auth, async (user) => {
 
     cloudAuthVerified = true;
     window.hydrateUserSession(user, true);
-    if (dirtyRecords.size > 0) flushDirtyToCloud();
+    if (typeof hasPendingSync === 'function' ? hasPendingSync() : dirtyRecords.size > 0) flushDirtyToCloud();
   } else {
     const cached = localStorage.getItem(SAVED_USER_KEY);
     if (!cached && !currentUser) {

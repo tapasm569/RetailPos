@@ -299,7 +299,8 @@ ipcMain.handle('save-backup', async (_evt, jsonText) => {
   try {
     const dir = path.join(app.getPath('userData'), 'backups');
     await fs.promises.mkdir(dir, { recursive: true });
-    const day = new Date().toISOString().slice(0, 10);
+    const _now = new Date();
+    const day = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
     await fs.promises.writeFile(path.join(dir, `retail-pos-${day}.json`), String(jsonText), 'utf8');
     // Keep only the latest 30 daily backups
     const files = (await fs.promises.readdir(dir))

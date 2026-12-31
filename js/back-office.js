@@ -202,7 +202,7 @@ function submitCollectInvoiceDue(invId, custId) {
   inv.balanceDue = Math.max(0, +(inv.balanceDue - applied).toFixed(2));
   inv.status = inv.balanceDue <= 0.01 ? 'Paid' : 'Partially Paid';
   inv.payments = inv.payments || [];
-  inv.payments.push({ mode, amount: applied, ref: `Due Collected (${todayStr()})` });
+  inv.payments.push({ mode, amount: applied, ref: `Due Collected (${todayStr()})`, isDueCollection: true, dateISO: todayISO() });
 
   const cust = getCust(custId);
   if (cust && cust.id !== 'c0') {
@@ -211,7 +211,7 @@ function submitCollectInvoiceDue(invId, custId) {
   }
 
   const payId = genDocId('CPAY-');
-  st.customerPayments.unshift({ id: payId, date: todayStr(), customerId: custId, customerName: inv.customerName, invId: inv.id, mode, amount: applied });
+  st.customerPayments.unshift({ id: payId, date: todayStr(), dateISO: todayISO(), customerId: custId, customerName: inv.customerName, invId: inv.id, mode, amount: applied });
   hints.push(['customerPayments', payId]);
 
   if (mode === 'Cash' && openSession()) {
@@ -278,7 +278,7 @@ function renderDashboard(main) {
   const now = new Date();
   const todayIso = todayISO();
   const monthPrefix = todayIso.slice(0, 7);
-  const sevenAgo = new Date(now.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+  const sevenAgo = localISO(new Date(now.getTime() - 6 * 86400000));
 
   const inPeriod = (iso) => {
     if (!iso || period === 'All Time') return true;
@@ -296,7 +296,11 @@ function renderDashboard(main) {
 
   const grossSales = validInvs.reduce((s, i) => s + Number(i.summary?.total || 0), 0);
   const netSales = Math.max(0, +(grossSales - partialRetDed).toFixed(2));
-  const totalTax = validInvs.reduce((s, i) => s + Number(i.summary?.taxSum || 0), 0);
+  const partialRetTax = periodReturns.filter(r => {
+    const inv = st.invoices.find(x => x.id === r.invId);
+    return inv && inv.status === 'Partially Returned';
+  }).reduce((s, r) => s + Number(r.taxSum || 0), 0);
+  const totalTax = Math.max(0, +(validInvs.reduce((s, i) => s + Number(i.summary?.taxSum || 0), 0) - partialRetTax).toFixed(2));
   const avgOrder = validInvs.length ? +(netSales / validInvs.length).toFixed(2) : 0;
 
   let totalCost = 0;
@@ -315,7 +319,7 @@ function renderDashboard(main) {
   const days = [];
   for (let d = 9; d >= 0; d--) {
     const dt = new Date(now.getTime() - d * 86400000);
-    const iso = dt.toISOString().slice(0, 10);
+    const iso = localISO(dt);
     const lbl = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
     const daySum = st.invoices
       .filter(i => i.status !== 'Void' && i.status !== 'Returned' && i.dateISO === iso)
@@ -473,19 +477,33 @@ function renderDashboard(main) {
 
 
 function sessionStats(ses) {
-  const invs = st.invoices.filter(i => i.sessionId === ses.id && i.status !== 'Void' && i.status !== 'Returned');
-  let cash = 0, upi = 0, card = 0, credit = 0;
-  invs.forEach(i => {
-    if (i.status === 'Credit' || i.status === 'Partially Paid') credit += Number(i.balanceDue || 0);
+  const nonVoid = st.invoices.filter(i => i.sessionId === ses.id && i.status !== 'Void');
+  let cash = 0, upi = 0, card = 0, credit = 0, grossSales = 0;
+  nonVoid.forEach(i => {
+    if (i.status !== 'Returned') {
+      grossSales += Number(i.summary?.total || 0);
+      if (i.status === 'Credit' || i.status === 'Partially Paid' || i.status === 'Partially Returned') {
+        credit += Number(i.balanceDue || 0);
+      }
+    }
+    // Include Returned invoices' original cash taken (refunds are subtracted via ses.cashRefunds)
+    // Skip due collections (already counted in ses.cashIn)
     (i.payments || []).forEach(p => {
       if (p.mode === 'Credit Sale' || p.mode === 'Due Balance') return;
+      if (p.isDueCollection || String(p.ref || '').startsWith('Due Collected')) return;
       if (p.mode === 'Cash') cash += Number(p.amount || 0);
-      else if (p.mode.includes('UPI') || p.mode.includes('Paytm')) upi += Number(p.amount || 0);
+      else if (String(p.mode || '').includes('UPI') || String(p.mode || '').includes('Paytm')) upi += Number(p.amount || 0);
       else card += Number(p.amount || 0);
     });
   });
-  const netSales = +(cash + upi + card + credit - (ses.cashRefunds || 0)).toFixed(2);
-  const exp = +(ses.openingCounted + cash + ses.cashIn - ses.cashOut - ses.cashRefunds).toFixed(2);
+  const partialRetInSes = st.returns
+    .filter(r => {
+      const inv = nonVoid.find(x => x.id === r.invId);
+      return inv && inv.status === 'Partially Returned';
+    })
+    .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const netSales = Math.max(0, +(grossSales - partialRetInSes).toFixed(2));
+  const exp = +(Number(ses.openingCounted || 0) + cash + Number(ses.cashIn || 0) - Number(ses.cashOut || 0) - Number(ses.cashRefunds || 0)).toFixed(2);
   return { total: netSales, cash: +cash.toFixed(2), upi: +upi.toFixed(2), card: +card.toFixed(2), credit: +credit.toFixed(2), exp };
 }
 
@@ -509,7 +527,7 @@ function renderItemsPage(main) {
 }
 function filterItemsDom(q) { const s = q.toLowerCase(); document.querySelectorAll('#items-tbody tr').forEach(tr => tr.style.display = (tr.dataset.q || '').includes(s) ? '' : 'none'); }
 function toggleItemActive(id) { const it = getItem(id); if (!it) return; it.status = it.status === 'Inactive' ? 'Active' : 'Inactive'; render([['items', id]]); }
-function deleteItem(id) { if (!confirm('Delete this item permanently?')) return; st.items = st.items.filter(x => x.id !== id); render(); toast('Item deleted', 'warn'); }
+function deleteItem(id) { if (!confirm('Delete this item permanently?')) return; st.items = st.items.filter(x => x.id !== id); markDeleted('items', id); render(); toast('Item deleted', 'warn'); }
 
 function openItemModal(editId = null) {
   const it = editId ? getItem(editId) : { name:'', sku:'', barcode:'', hsn:'', unit:'PCS', brand:'', category:'General', purchaseRate:0, sellingRate:0, stock:0, reorder:5, taxRate:18, img:'' };
@@ -537,7 +555,25 @@ function openItemModal(editId = null) {
 function previewItemImg(input) {
   const f = input.files?.[0]; if (!f) return;
   const r = new FileReader();
-  r.onload = () => { document.getElementById('im-img-data').value = r.result; toast('Image attached', 'ok'); };
+  r.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 200;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      document.getElementById('im-img-data').value = canvas.toDataURL('image/jpeg', 0.72);
+      toast('Image optimized & attached', 'ok');
+    };
+    img.onerror = () => {
+      document.getElementById('im-img-data').value = r.result;
+      toast('Image attached', 'ok');
+    };
+    img.src = r.result;
+  };
   r.readAsDataURL(f);
 }
 
@@ -624,17 +660,20 @@ function saveCust(editId, pickPos) {
 
 function openReceiveDueModal(cid) {
   const c = getCust(cid);
-  const unpaidInvs = st.invoices.filter(i => i.customerId === cid && (i.balanceDue || 0) > 0 && i.status !== 'Void');
-  if (unpaidInvs.length) {
+  const unpaidInvs = st.invoices.filter(i => i.customerId === cid && Number(i.balanceDue || 0) > 0 && i.status !== 'Void');
+  if (unpaidInvs.length === 1 && Math.abs(Number(c.receivables || 0) - Number(unpaidInvs[0].balanceDue || 0)) < 0.02) {
     openCollectInvoiceDueModal(unpaidInvs[0].id);
     return;
   }
+  const invDueSum = unpaidInvs.reduce((s, i) => s + Number(i.balanceDue || 0), 0);
+  const totalDue = Math.max(Number(c.receivables || 0), invDueSum);
   openModal(`Receive Payment — ${c.name}`, `
-    <div class="s-row"><span>Total Due Balance</span><b style="color:var(--red)">${fmt(c.receivables)}</b></div>
+    <div class="s-row"><span>Total Due Balance (${unpaidInvs.length} open bill${unpaidInvs.length === 1 ? '' : 's'})</span><b style="color:var(--red)">${fmt(totalDue)}</b></div>
     <div class="fg-2">
-      <div class="fg"><label>Amount Received (₹)</label><input id="rd-v" type="number" min="0.01" step="0.01" value="${c.receivables}"></div>
+      <div class="fg"><label>Amount Received (₹)</label><input id="rd-v" type="number" min="0.01" max="${totalDue}" step="0.01" value="${totalDue}"></div>
       <div class="fg"><label>Payment Mode</label><select id="rd-m"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select></div>
     </div>
+    <div style="font-size:11.5px;color:var(--muted)">Automatically settles the customer's oldest unpaid invoices first.</div>
   `, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-green" onclick="recordCustomerDuePayment('${cid}')">Record Payment</button>`);
 }
 
@@ -644,14 +683,42 @@ function recordCustomerDuePayment(cid) {
   if (amt <= 0) return toast('Enter a positive amount', 'err');
   const mode = document.getElementById('rd-m').value;
   const hints = [['customers', cid]];
-  c.receivables = Math.max(0, +(c.receivables - amt).toFixed(2));
+
+  // FIFO allocation across oldest unpaid invoices first
+  const unpaid = st.invoices
+    .filter(i => i.customerId === cid && Number(i.balanceDue || 0) > 0 && i.status !== 'Void')
+    .slice()
+    .reverse();
+
+  let remaining = +amt.toFixed(2);
+  const settledIds = [];
+  unpaid.forEach(inv => {
+    if (remaining <= 0.005) return;
+    const applied = +Math.min(Number(inv.balanceDue || 0), remaining).toFixed(2);
+    inv.paidAmount = +(Number(inv.paidAmount || 0) + applied).toFixed(2);
+    inv.balanceDue = Math.max(0, +(Number(inv.balanceDue || 0) - applied).toFixed(2));
+    inv.status = inv.balanceDue <= 0.01 ? 'Paid' : 'Partially Paid';
+    inv.payments = inv.payments || [];
+    inv.payments.push({ mode, amount: applied, ref: `Due Collected (${todayStr()})`, isDueCollection: true, dateISO: todayISO() });
+    hints.push(['invoices', inv.id]);
+    settledIds.push(inv.id);
+    remaining = +(remaining - applied).toFixed(2);
+  });
+
+  c.receivables = Math.max(0, +(Number(c.receivables || 0) - amt).toFixed(2));
   const payId = genDocId('CPAY-');
-  st.customerPayments.unshift({ id: payId, date: todayStr(), customerId: cid, customerName: c.name, invId: 'Account Due', mode, amount: amt });
+  st.customerPayments.unshift({
+    id: payId, date: todayStr(), dateISO: todayISO(),
+    customerId: cid, customerName: c.name,
+    invId: settledIds.length ? settledIds.join(', ') : 'Account Due',
+    mode, amount: amt
+  });
   hints.push(['customerPayments', payId]);
+
   if (mode === 'Cash' && openSession()) {
     const ses = openSession();
-    ses.cashIn = +(ses.cashIn + amt).toFixed(2);
-    ses.activities.unshift({ time: new Date().toLocaleTimeString(), type: 'Due Received', reason: c.name, amount: amt });
+    ses.cashIn = +(Number(ses.cashIn || 0) + amt).toFixed(2);
+    ses.activities.unshift({ time: new Date().toLocaleTimeString(), type: 'Due Received', reason: `${c.name}${settledIds.length ? ' (' + settledIds.join(', ') + ')' : ''}`, amount: amt });
     hints.push(['sessions', ses.id]);
   }
   closeModal(); render(hints); toast(`Recorded ${fmt(amt)} payment`, 'ok');
@@ -680,6 +747,7 @@ function renderPaymentsPage(main) {
   st.invoices.filter(i => i.status !== 'Void').forEach(i => {
     (i.payments || []).forEach((p, idx) => {
       if (p.mode === 'Credit Sale' || p.mode === 'Due Balance') return;
+      if (p.isDueCollection || String(p.ref || '').startsWith('Due Collected')) return;
       rows.push({ id: `${i.id}-P${idx+1}`, date: i.date, inv: i.id, cust: i.customerName, mode: p.mode, amt: p.amount });
     });
   });

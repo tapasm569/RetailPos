@@ -62,35 +62,84 @@ function computeGstCaData() {
     'Customer GSTIN', 'Place of Supply', 'Taxable Value', 'CGST', 'SGST', 'IGST',
     'Total GST', 'Round Off', 'Invoice Total'
   ];
-  const salesRows = periodInvs.map(inv => {
+  function getInvBillDiscFactor(s) {
+    let pct = Number(s.billDiscPct);
+    if (!Number.isFinite(pct)) {
+      const bd = Number(s.billDisc || 0), sub = Number(s.subTotal || 0);
+      pct = (bd > 0 && (sub + bd) > 0) ? (bd / (sub + bd)) * 100 : 0;
+    }
+    return 1 - Math.min(100, Math.max(0, pct)) / 100;
+  }
+
+  function calcNetInvoiceForGst(inv) {
     const s = inv.summary || {};
+    const isVoid = inv.status === 'Void';
+    const isRet = inv.status === 'Returned';
+    if (isVoid || isRet) {
+      return { taxable: 0, cgst: 0, sgst: 0, igst: 0, taxSum: 0, roundOff: 0, total: 0 };
+    }
+    const hasPartialRet = (inv.items || []).some(l => Number(l.returnedQty || 0) > 0);
+    if (!hasPartialRet) {
+      return {
+        taxable: Number(s.subTotal || 0),
+        cgst: Number(s.cgst || 0),
+        sgst: Number(s.sgst || 0),
+        igst: Number(s.igst || 0),
+        taxSum: Number(s.taxSum || 0),
+        roundOff: Number(s.roundOff || 0),
+        total: Number(s.total || 0)
+      };
+    }
+    // Recompute net taxable, GST, and total from remaining unreturned quantities
+    const interState = Boolean(s.interState);
+    const taxIncl = Boolean(s.taxInclusive);
+    const billDiscFactor = getInvBillDiscFactor(s);
+    let netTaxable = 0, netTax = 0;
+    (inv.items || []).forEach(l => {
+      const netQty = Math.max(0, Number(l.qty || 0) - Number(l.returnedQty || 0));
+      if (netQty <= 0) return;
+      const rateTax = Math.max(0, Number(l.taxRate || 0));
+      const discPct = Math.min(100, Math.max(0, Number(l.discPct || 0)));
+      const lineNet = netQty * Number(l.rate || 0) * (1 - discPct / 100) * billDiscFactor;
+      if (taxIncl) {
+        const tx = lineNet / (1 + rateTax / 100);
+        netTaxable += tx;
+        netTax += (lineNet - tx);
+      } else {
+        netTaxable += lineNet;
+        netTax += lineNet * (rateTax / 100);
+      }
+    });
+    const taxable = +netTaxable.toFixed(2);
+    const taxSum = +netTax.toFixed(2);
+    const cgst = interState ? 0 : +(taxSum / 2).toFixed(2);
+    const sgst = interState ? 0 : +(taxSum - cgst).toFixed(2);
+    const igst = interState ? taxSum : 0;
+    const total = +(taxable + taxSum).toFixed(2);
+    return { taxable, cgst, sgst, igst, taxSum, roundOff: 0, total };
+  }
+
+  const salesRows = periodInvs.map(inv => {
     const gstin = String(inv.customerGstin || '').trim().toUpperCase();
     const isB2B = gstin.length >= 15;
-    const isVoid = inv.status === 'Void';
-    const taxable = isVoid ? 0 : Number(s.subTotal || 0);
-    const cgst = isVoid ? 0 : Number(s.cgst || 0);
-    const sgst = isVoid ? 0 : Number(s.sgst || 0);
-    const igst = isVoid ? 0 : Number(s.igst || 0);
-    const taxSum = isVoid ? 0 : Number(s.taxSum || 0);
-    const roundOff = isVoid ? 0 : Number(s.roundOff || 0);
-    const total = isVoid ? 0 : Number(s.total || 0);
+    const net = calcNetInvoiceForGst(inv);
 
-    if (!isVoid && inv.status !== 'Returned') {
-      outTaxable += taxable;
-      outCgst += cgst;
-      outSgst += sgst;
-      outIgst += igst;
-      outTotal += total;
-      if (isB2B) { b2bCount++; b2bTotal += total; }
-      else { b2cCount++; b2cTotal += total; }
+    if (inv.status !== 'Void' && inv.status !== 'Returned') {
+      outTaxable += net.taxable;
+      outCgst += net.cgst;
+      outSgst += net.sgst;
+      outIgst += net.igst;
+      outTotal += net.total;
+      if (isB2B) { b2bCount++; b2bTotal += net.total; }
+      else { b2cCount++; b2cTotal += net.total; }
     }
 
     return [
       inv.id, parseAnyDateISO(inv.dateISO, inv.date) || inv.date,
       isB2B ? 'B2B' : 'B2C', inv.status, inv.customerName || 'Walk-in Customer',
       gstin, inv.customerState || st.store.state || '',
-      taxable.toFixed(2), cgst.toFixed(2), sgst.toFixed(2), igst.toFixed(2),
-      taxSum.toFixed(2), roundOff.toFixed(2), total.toFixed(2)
+      net.taxable.toFixed(2), net.cgst.toFixed(2), net.sgst.toFixed(2), net.igst.toFixed(2),
+      net.taxSum.toFixed(2), net.roundOff.toFixed(2), net.total.toFixed(2)
     ];
   });
 
@@ -100,7 +149,7 @@ function computeGstCaData() {
     const s = inv.summary || {};
     const interState = Boolean(s.interState);
     const taxIncl = Boolean(s.taxInclusive);
-    const billDiscFactor = 1 - Math.min(100, Math.max(0, Number(s.billDiscPct || 0))) / 100;
+    const billDiscFactor = getInvBillDiscFactor(s);
 
     (inv.items || []).forEach(l => {
       const netQty = Math.max(0, Number(l.qty || 0) - Number(l.returnedQty || 0));
