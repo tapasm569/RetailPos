@@ -86,9 +86,10 @@
     color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
   }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
-  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 13px; }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 13px; cursor: pointer; }
+  .kpi:active { background: var(--card2); }
   .kpi-label { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
-  .kpi-val { font-size: 20px; font-weight: 800; line-height: 1.2; }
+  .kpi-val { font-size: 19px; font-weight: 800; line-height: 1.2; word-break: break-word; }
   .kpi-val.green { color: var(--accent); } .kpi-val.amber { color: var(--amber); }
   .kpi-val.red { color: var(--red); } .kpi-val.blue { color: var(--blue); }
   .kpi-note { font-size: 11px; color: var(--muted); margin-top: 3px; }
@@ -103,11 +104,22 @@
     border-radius: 11px; padding: 10px 12px; font-size: 14px; margin-bottom: 10px; outline: none;
   }
   .search:focus { border-color: var(--accent); }
+  .month-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 6px 8px; margin-bottom: 12px;
+  }
+  .month-btn {
+    width: 36px; height: 34px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--card2); color: var(--text); font-size: 16px; font-weight: 700; cursor: pointer;
+  }
+  .month-label { font-size: 14px; font-weight: 700; }
   .list-row {
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
   }
   .list-row.tap { cursor: pointer; }
+  .list-row.tap:active { background: var(--card2); }
   .row-main { min-width: 0; flex: 1; }
   .row-title { font-size: 14.5px; font-weight: 700; margin-bottom: 3px; word-break: break-word; }
   .row-sub { font-size: 12px; color: var(--muted); line-height: 1.35; }
@@ -130,9 +142,10 @@
   .pay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .pay-item {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 10px; padding: 9px 10px; display: flex; justify-content: space-between; font-size: 12.5px;
+    border-radius: 10px; padding: 9px 10px; display: flex; justify-content: space-between; font-size: 12.5px; gap: 6px;
   }
-  .empty { text-align: center; color: var(--muted); padding: 28px 12px; font-size: 13.5px; }
+  .empty { text-align: center; color: var(--muted); padding: 26px 12px; font-size: 13.5px; line-height: 1.5; }
+  .field-lbl { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; font-weight: 600; }
   nav {
     position: fixed; bottom: 0; left: 0; right: 0; height: var(--nav-h);
     background: var(--surface); border-top: 1px solid var(--border);
@@ -169,16 +182,23 @@
     position: fixed; bottom: calc(var(--nav-h) + 12px); left: 50%; transform: translateX(-50%);
     background: #1e293b; border: 1px solid var(--border); color: var(--text);
     padding: 9px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
-    z-index: 100; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+    z-index: 100; opacity: 0; pointer-events: none; transition: opacity 0.2s; max-width: 90%; text-align: center;
   }
   #toast.show { opacity: 1; }
   #print-invoice-area { display: none; }
   @media print {
-    body { background: #fff !important; color: #000 !important; overflow: visible !important; }
+    html, body {
+      height: auto !important; width: auto !important; overflow: visible !important;
+      background: #fff !important; color: #000 !important;
+    }
     header, #pager, nav, #auth-view, #inv-modal, #rate-modal, #toast { display: none !important; }
-    #print-invoice-area { display: block !important; background: #fff !important; color: #000 !important; padding: 16px; font-family: Arial, sans-serif; font-size: 12px; }
+    #print-invoice-area {
+      display: block !important; position: static !important;
+      background: #fff !important; color: #000 !important;
+      padding: 16px; font-family: Arial, sans-serif; font-size: 12px;
+    }
     #print-invoice-area table { width: 100%; border-collapse: collapse; margin: 12px 0; }
-    #print-invoice-area th, #print-invoice-area td { border: 1px solid #cbd5e1; padding: 6px; text-align: left; }
+    #print-invoice-area th, #print-invoice-area td { border: 1px solid #94a3b8; padding: 6px; text-align: left; }
     #print-invoice-area th.r, #print-invoice-area td.r { text-align: right; }
   }
 </style>
@@ -203,9 +223,9 @@
 <main id="pager">
   <section class="page" data-tab="0">
     <div class="chips" id="dash-range-chips">
-      <button class="chip active" data-range="today">Today</button>
-      <button class="chip" data-range="7d">Last 7 Days</button>
-      <button class="chip" data-range="month">This Month</button>
+      <button class="chip active" data-range="today" type="button">Today</button>
+      <button class="chip" data-range="7d" type="button">Last 7 Days</button>
+      <button class="chip" data-range="month" type="button">This Month</button>
     </div>
     <div id="dash-content"></div>
   </section>
@@ -214,11 +234,11 @@
     <div id="bills-list"></div>
   </section>
   <section class="page" data-tab="2">
-    <input id="stock-search" class="search" type="search" placeholder="Search item name, SKU, or HSN..." />
+    <input id="stock-search" class="search" type="search" placeholder="Search item name, SKU, barcode, or HSN..." />
     <div class="chips" id="stock-filter-chips">
-      <button class="chip active" data-filter="all">All Items</button>
-      <button class="chip" data-filter="low">Low Stock</button>
-      <button class="chip" data-filter="out">Out of Stock</button>
+      <button class="chip active" data-filter="all" type="button">All Items</button>
+      <button class="chip" data-filter="low" type="button">Low Stock</button>
+      <button class="chip" data-filter="out" type="button">Out of Stock</button>
     </div>
     <div id="stock-list"></div>
   </section>
@@ -228,9 +248,10 @@
     <div id="dues-list"></div>
   </section>
   <section class="page" data-tab="4">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px">
-      <label for="gst-month" style="font-size:12.5px;color:var(--muted);font-weight:600">Report Month</label>
-      <input id="gst-month" type="month" class="search" style="width:auto;margin:0;padding:7px 10px" />
+    <div class="month-bar">
+      <button id="month-prev" class="month-btn" type="button" aria-label="Previous month">‹</button>
+      <span id="month-label" class="month-label"></span>
+      <button id="month-next" class="month-btn" type="button" aria-label="Next month">›</button>
     </div>
     <div id="reports-content"></div>
   </section>
@@ -257,7 +278,8 @@ const auth = getAuth(app);
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
-const data = { store: {}, items: [], invoices: [], customers: [], bills: [], vendors: [], returns: [], staff: [] };
+const data = { store: {}, items: [], invoices: [], customers: [], bills: [], vendors: [], returns: [], customerPayments: [], staff: [] };
+const syncErrors = {};
 let currentUser = null, unsubs = [], dashRange = 'today', stockFilter = 'all', activeTab = 0;
 
 const $ = (id) => document.getElementById(id);
@@ -265,9 +287,41 @@ const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const money = (v) => '₹' + num(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const localISODate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-const recordISODate = (r) => (r?.dateISO && /^\d{4}-\d{2}-\d{2}/.test(r.dateISO)) ? r.dateISO.slice(0,10) : (r?.date && /^\d{4}-\d{2}-\d{2}/.test(r.date)) ? r.date.slice(0,10) : r?._updatedAt ? localISODate(new Date(r._updatedAt)) : '';
 
-function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2200); }
+let reportYM = localISODate().slice(0, 7);
+
+function parseAnyDateISO(isoVal, displayVal, updatedAt) {
+  if (isoVal && /^\d{4}-\d{2}-\d{2}/.test(String(isoVal))) return String(isoVal).slice(0, 10);
+  if (displayVal) {
+    const s = String(displayVal).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return localISODate(d);
+  }
+  if (updatedAt) {
+    const d = new Date(Number(updatedAt));
+    if (!Number.isNaN(d.getTime())) return localISODate(d);
+  }
+  return '';
+}
+
+const recordISODate = (r) => parseAnyDateISO(r?.dateISO, r?.date, r?._updatedAt);
+
+function formatYM(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, (m || 1) - 1, 1);
+  return d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+}
+
+function shiftMonth(delta) {
+  const [y, m] = reportYM.split('-').map(Number);
+  const d = new Date(y, (m || 1) - 1 + delta, 1);
+  reportYM = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  $('month-label').textContent = formatYM(reportYM);
+  renderReports();
+}
+
+function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2400); }
 function setSyncStatus(mode, text) { $('sync-dot').className = 'dot' + (mode === 'ok' ? ' ok' : mode === 'err' ? ' err' : ''); $('sync-text').textContent = text; }
 function clearSubs() { unsubs.forEach(u => { try { u(); } catch (_) {} }); unsubs = []; }
 function goTab(idx) { activeTab = idx; const p = $('pager'); p.scrollTo({ left: idx * p.clientWidth, behavior: 'smooth' }); syncNavHighlight(idx); }
@@ -296,12 +350,55 @@ function copyText(val) {
   navigator.clipboard?.writeText(String(val)).then(() => toast('Copied')).catch(() => toast('Copy failed'));
 }
 
+// Desktop-exact field helpers
 const getCustMap = () => { const m = {}; data.customers.forEach(c => { if (c?.id) m[c.id] = c; }); return m; };
-const isVoided = (inv) => Boolean(inv?.voided || String(inv?.status || '').toLowerCase() === 'void');
-const invTotal = (inv) => num(inv?.total ?? inv?.grandTotal ?? 0);
-const invDue = (inv) => Math.max(0, num(inv?.balanceDue ?? inv?.due ?? 0));
-const itemRate = (it) => num(it?.rate ?? it?.saleRate ?? it?.sellingPrice ?? it?.mrp ?? 0);
-const itemMinStock = (it) => num(it?.lowStock ?? it?.reorderLevel ?? it?.minStock ?? 5);
+const invStatus = (inv) => String(inv?.status || '').trim().toLowerCase();
+const isVoided = (inv) => Boolean(inv?.voided || invStatus(inv) === 'void');
+const isReturned = (inv) => invStatus(inv) === 'returned';
+const isActiveSale = (inv) => !isVoided(inv) && !isReturned(inv);
+
+const invSummary = (inv) => (inv && typeof inv.summary === 'object' && inv.summary) ? inv.summary : {};
+const invTotal = (inv) => {
+  const s = invSummary(inv);
+  if (s.total !== undefined && s.total !== null) return num(s.total);
+  if (inv?.total !== undefined && inv?.total !== null) return num(inv.total);
+  if (inv?.grandTotal !== undefined && inv?.grandTotal !== null) return num(inv.grandTotal);
+  return Math.max(0, num(inv?.paidAmount) + num(inv?.balanceDue));
+};
+const invTax = (inv) => {
+  const s = invSummary(inv);
+  if (s.taxSum !== undefined && s.taxSum !== null) return num(s.taxSum);
+  if (s.cgst !== undefined || s.sgst !== undefined || s.igst !== undefined) return num(s.cgst) + num(s.sgst) + num(s.igst);
+  return num(inv?.tax ?? inv?.taxSum ?? 0);
+};
+const invSubTotal = (inv) => {
+  const s = invSummary(inv);
+  if (s.subTotal !== undefined && s.subTotal !== null) return num(s.subTotal);
+  if (inv?.subTotal !== undefined && inv?.subTotal !== null) return num(inv.subTotal);
+  return Math.max(0, invTotal(inv) - invTax(inv));
+};
+const invDue = (inv) => isVoided(inv) || isReturned(inv) ? 0 : Math.max(0, num(inv?.balanceDue ?? inv?.due ?? 0));
+const itemRate = (it) => num(it?.sellingRate ?? it?.rate ?? it?.saleRate ?? it?.sellingPrice ?? it?.mrp ?? 0);
+const itemMinStock = (it) => num(it?.reorder ?? it?.lowStock ?? it?.reorderLevel ?? it?.minStock ?? 5);
+const isItemActive = (it) => String(it?.status || 'Active').toLowerCase() !== 'inactive';
+
+function calcLineGross(l, taxInclusive) {
+  const qty = Math.max(0, num(l.qty));
+  const rate = Math.max(0, num(l.rate));
+  const discPct = Math.min(100, Math.max(0, num(l.discPct)));
+  const taxRate = Math.max(0, num(l.taxRate));
+  const net = qty * rate * (1 - discPct / 100);
+  return taxInclusive ? net : net * (1 + taxRate / 100);
+}
+
+function classifyPayment(modeStr) {
+  const md = String(modeStr || '').toLowerCase();
+  if (md.includes('due') || md.includes('credit') || md.includes('pay later') || md.includes('loyalty') || md.includes('store credit')) return 'skip';
+  if (md.includes('upi') || md.includes('qr') || md.includes('gpay') || md.includes('phonepe') || md.includes('paytm')) return 'upi';
+  if (md.includes('card') || md.includes('pos') || md.includes('debit')) return 'card';
+  if (md.includes('bank') || md.includes('neft') || md.includes('imps') || md.includes('cheque')) return 'bank';
+  return 'cash';
+}
 
 function renderAll() {
   $('shop-name').textContent = data.store?.name || 'Retail POS Owner';
@@ -312,43 +409,59 @@ function renderAll() {
 function renderDashboard() {
   const today = localISODate(), d7 = new Date(); d7.setDate(d7.getDate() - 6);
   const weekStart = localISODate(d7), monthStart = today.slice(0, 7) + '-01';
-  const filtered = data.invoices.filter(inv => !isVoided(inv)).filter(inv => {
+  const filtered = data.invoices.filter(isActiveSale).filter(inv => {
     const dt = recordISODate(inv);
     if (!dt) return false;
     return dashRange === 'today' ? dt === today : dashRange === '7d' ? (dt >= weekStart && dt <= today) : (dt >= monthStart && dt <= today);
   });
-  let salesSum = 0, cash = 0, upi = 0, card = 0, credit = 0;
+
+  let salesSum = 0, cash = 0, upi = 0, card = 0, bank = 0, credit = 0;
   filtered.forEach(inv => {
-    const tot = invTotal(inv), due = invDue(inv); salesSum += tot; credit += due;
+    const tot = invTotal(inv), due = invDue(inv);
+    salesSum += tot;
+    credit += due;
     if (Array.isArray(inv.payments) && inv.payments.length) {
       inv.payments.forEach(p => {
-        const md = String(p.mode || p.method || '').toLowerCase(), a = num(p.amount);
-        if (md.includes('upi') || md.includes('qr')) upi += a; else if (md.includes('card')) card += a; else cash += a;
+        const bucket = classifyPayment(p.mode || p.method);
+        const amt = Math.max(0, num(p.amount));
+        if (bucket === 'cash') cash += amt;
+        else if (bucket === 'upi') upi += amt;
+        else if (bucket === 'card') card += amt;
+        else if (bucket === 'bank') bank += amt;
       });
     } else {
-      const paid = Math.max(0, tot - due), md = String(inv.paymentMode || inv.mode || 'cash').toLowerCase();
-      if (md.includes('upi')) upi += paid; else if (md.includes('card')) card += paid; else cash += paid;
+      const paid = Math.max(0, inv.paidAmount !== undefined ? num(inv.paidAmount) : (tot - due));
+      const bucket = classifyPayment(inv.paymentMode || inv.mode || 'cash');
+      if (bucket === 'upi') upi += paid;
+      else if (bucket === 'card') card += paid;
+      else if (bucket === 'bank') bank += paid;
+      else if (bucket === 'cash') cash += paid;
     }
   });
-  const totalDue = data.customers.reduce((s, c) => s + Math.max(0, num(c.receivables)), 0);
-  const totalPayables = data.bills.reduce((s, b) => s + Math.max(0, num(b.balance)), 0);
-  const lowCount = data.items.filter(it => num(it.stock) <= itemMinStock(it)).length;
+
+  const activeItems = data.items.filter(isItemActive);
+  const custRec = data.customers.filter(c => c.id !== 'c0').reduce((s, c) => s + Math.max(0, num(c.receivables)), 0);
+  const invDueTotal = data.invoices.filter(isActiveSale).reduce((s, i) => s + invDue(i), 0);
+  const totalDue = Math.max(custRec, invDueTotal);
+  const openBills = data.bills.filter(b => b.status !== 'Void' && b.status !== 'Draft' && num(b.balance) > 0.01);
+  const totalPayables = openBills.reduce((s, b) => s + num(b.balance), 0);
+  const lowCount = activeItems.filter(it => num(it.stock) <= itemMinStock(it)).length;
   const activeStaff = data.staff.filter(s => s.active !== false).length;
   const rangeLabel = dashRange === 'today' ? "Today's Sales" : dashRange === '7d' ? '7-Day Sales' : 'Month Sales';
 
   $('dash-content').innerHTML = `
     <div class="grid-2">
-      <div class="kpi"><div class="kpi-label">${rangeLabel}</div><div class="kpi-val green">${money(salesSum)}</div><div class="kpi-note">${filtered.length} bills</div></div>
-      <div class="kpi"><div class="kpi-label">Customer Dues</div><div class="kpi-val amber">${money(totalDue)}</div><div class="kpi-note">Total receivable</div></div>
-      <div class="kpi"><div class="kpi-label">Vendor Payables</div><div class="kpi-val blue">${money(totalPayables)}</div><div class="kpi-note">${data.bills.filter(b => num(b.balance) > 0).length} open bills</div></div>
-      <div class="kpi"><div class="kpi-label">Low Stock Items</div><div class="kpi-val ${lowCount > 0 ? 'red' : 'green'}">${lowCount}</div><div class="kpi-note">${data.items.length} total items</div></div>
+      <div class="kpi" data-jump="1"><div class="kpi-label">${rangeLabel}</div><div class="kpi-val green">${money(salesSum)}</div><div class="kpi-note">${filtered.length} bills</div></div>
+      <div class="kpi" data-jump="3"><div class="kpi-label">Customer Dues</div><div class="kpi-val amber">${money(totalDue)}</div><div class="kpi-note">Total receivable</div></div>
+      <div class="kpi" data-jump="4"><div class="kpi-label">Vendor Payables</div><div class="kpi-val blue">${money(totalPayables)}</div><div class="kpi-note">${openBills.length} open bills</div></div>
+      <div class="kpi" data-jump="2"><div class="kpi-label">Low Stock Items</div><div class="kpi-val ${lowCount > 0 ? 'red' : 'green'}">${lowCount}</div><div class="kpi-note">${activeItems.length} total items</div></div>
     </div>
     <div class="card">
       <div class="card-title"><span>Collection Breakdown</span><span>${esc(rangeLabel)}</span></div>
       <div class="pay-grid">
         <div class="pay-item"><span>Cash</span><b>${money(cash)}</b></div>
         <div class="pay-item"><span>UPI</span><b>${money(upi)}</b></div>
-        <div class="pay-item"><span>Card</span><b>${money(card)}</b></div>
+        <div class="pay-item"><span>Card${bank > 0 ? '/Bank' : ''}</span><b>${money(card + bank)}</b></div>
         <div class="pay-item"><span>Credit / Due</span><b style="color:var(--amber)">${money(credit)}</b></div>
       </div>
     </div>
@@ -356,6 +469,8 @@ function renderDashboard() {
       <div class="card-title"><span>Counter Staff</span><span>${activeStaff} active</span></div>
       ${data.staff.length ? data.staff.map(s => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px"><span><b>${esc(s.name)}</b> <span style="color:var(--muted)">(${esc(s.username)})</span></span><span class="pill ${s.active !== false ? '' : 'out'}" style="margin:0">${s.active !== false ? 'Active' : 'Disabled'}</span></div>`).join('') : '<div class="empty" style="padding:10px">No salesperson logins created on desktop yet.</div>'}
     </div>`;
+
+  $('dash-content').querySelectorAll('[data-jump]').forEach(el => el.addEventListener('click', () => goTab(Number(el.dataset.jump))));
 }
 
 function renderBills() {
@@ -363,93 +478,200 @@ function renderBills() {
   const list = [...data.invoices].sort((a, b) => num(b._updatedAt) - num(a._updatedAt)).filter(inv => {
     if (!q) return true;
     const cn = inv.customerName || cmap[inv.customerId]?.name || '';
-    return `${inv.id} ${cn} ${inv.salesperson || ''}`.toLowerCase().includes(q);
-  }).slice(0, 120);
+    return `${inv.id} ${cn} ${inv.salesperson || ''} ${inv.status || ''}`.toLowerCase().includes(q);
+  }).slice(0, 150);
   if (!list.length) { $('bills-list').innerHTML = '<div class="empty">No invoices found.</div>'; return; }
   $('bills-list').innerHTML = list.map(inv => {
-    const cn = inv.customerName || cmap[inv.customerId]?.name || 'Walk-in Customer', v = isVoided(inv), d = invDue(inv);
-    return `<div class="list-row tap" data-inv-id="${esc(inv.id)}"><div class="row-main"><div class="row-title">${esc(inv.id)}</div><div class="row-sub">${esc(cn)} · ${esc(inv.date || recordISODate(inv))}${inv.salesperson ? ' · ' + esc(inv.salesperson) : ''}</div></div><div class="row-right"><div class="row-amt">${money(invTotal(inv))}</div><span class="pill ${v ? 'void' : d > 0.01 ? 'due' : ''}">${v ? 'VOID' : d > 0.01 ? 'Due ' + money(d) : 'PAID'}</span></div></div>`;
+    const cn = inv.customerName || cmap[inv.customerId]?.name || 'Walk-in Customer';
+    const v = isVoided(inv), ret = isReturned(inv), d = invDue(inv), tot = invTotal(inv);
+    const pillCls = (v || ret) ? 'void' : d > 0.01 ? 'due' : '';
+    const pillTxt = v ? 'VOID' : ret ? 'RETURNED' : d > 0.01 ? 'Due ' + money(d) : 'PAID';
+    return `<div class="list-row tap" data-inv-id="${esc(inv.id)}"><div class="row-main"><div class="row-title">${esc(inv.id)}</div><div class="row-sub">${esc(cn)} · ${esc(inv.date || recordISODate(inv))}${inv.salesperson ? ' · ' + esc(inv.salesperson) : ''}</div></div><div class="row-right"><div class="row-amt">${money(tot)}</div><span class="pill ${pillCls}">${pillTxt}</span></div></div>`;
   }).join('');
   $('bills-list').querySelectorAll('[data-inv-id]').forEach(el => el.addEventListener('click', () => openInvoiceModal(el.dataset.invId)));
 }
 
 function openInvoiceModal(invId) {
   const inv = data.invoices.find(x => x.id === invId); if (!inv) return;
-  const cust = getCustMap()[inv.customerId] || {}, cn = inv.customerName || cust.name || 'Walk-in Customer';
-  const cp = inv.customerPhone || cust.phone || cust.mobile || '', items = Array.isArray(inv.items) ? inv.items : [];
-  const tax = num(inv.tax), total = invTotal(inv), due = invDue(inv), sub = num(inv.subTotal ?? (total - tax));
-  $('inv-modal').innerHTML = `<div class="modal"><div class="modal-h"><h2>${esc(inv.id)}</h2><button class="close-btn" id="close-inv" type="button">×</button></div><div style="font-size:12.5px;color:var(--muted);margin-bottom:8px"><b style="color:var(--text)">${esc(cn)}</b>${cp ? ' · ' + esc(cp) : ''}<br>Date: ${esc(inv.date || recordISODate(inv))}</div><table class="inv-table"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amt</th></tr></thead><tbody>${items.map(l => `<tr><td>${esc(l.name)}<div style="font-size:10.5px;color:var(--muted)">GST ${num(l.taxRate)}%</div></td><td class="r">${num(l.qty)}</td><td class="r">${num(l.rate).toFixed(2)}</td><td class="r">${(num(l.qty)*num(l.rate)*(1-num(l.discPct)/100)*(1+num(l.taxRate)/100)).toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="4">No items</td></tr>'}</tbody></table><div class="inv-tot"><span>Taxable</span><span>${money(sub)}</span></div><div class="inv-tot"><span>GST</span><span>${money(tax)}</span></div><div class="inv-tot grand"><span>Total</span><span>${money(total)}</span></div>${due > 0.01 ? `<div class="inv-tot" style="color:var(--amber)"><span>Balance Due</span><b>${money(due)}</b></div>` : ''}<div class="action-row" style="margin-top:14px"><button class="btn-primary" id="btn-inv-pdf" type="button" style="flex:1;padding:11px">Save / View PDF</button><button class="btn-secondary" id="btn-inv-wa" type="button" style="flex:1">Share WhatsApp</button></div></div>`;
+  const cust = getCustMap()[inv.customerId] || {};
+  const cn = inv.customerName || cust.name || 'Walk-in Customer';
+  const cp = inv.customerPhone || cust.phone || cust.mobile || '';
+  const items = Array.isArray(inv.items) ? inv.items : [];
+  const s = invSummary(inv);
+  const taxIncl = Boolean(s.taxInclusive);
+  const sub = invSubTotal(inv), tax = invTax(inv), total = invTotal(inv), due = invDue(inv);
+  const cgst = s.cgst !== undefined ? num(s.cgst) : (s.interState ? 0 : tax / 2);
+  const sgst = s.sgst !== undefined ? num(s.sgst) : (s.interState ? 0 : tax / 2);
+  const igst = s.igst !== undefined ? num(s.igst) : (s.interState ? tax : 0);
+  const paid = inv.paidAmount !== undefined ? num(inv.paidAmount) : Math.max(0, total - due);
+  const roundOff = num(s.roundOff);
+
+  $('inv-modal').innerHTML = `
+    <div class="modal">
+      <div class="modal-h"><h2>${esc(inv.id)}</h2><button class="close-btn" id="close-inv" type="button">×</button></div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px">
+        <b style="color:var(--text)">${esc(cn)}</b>${cp ? ' · ' + esc(cp) : ''}<br>
+        Date: ${esc(inv.date || recordISODate(inv))}${inv.salesperson ? ' · Staff: ' + esc(inv.salesperson) : ''}
+      </div>
+      <table class="inv-table">
+        <thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amt</th></tr></thead>
+        <tbody>${items.map(l => `<tr><td>${esc(l.name)}<div style="font-size:10.5px;color:var(--muted)">GST ${num(l.taxRate)}%${num(l.discPct) > 0 ? ' · Disc ' + num(l.discPct) + '%' : ''}</div></td><td class="r">${num(l.qty)}</td><td class="r">${num(l.rate).toFixed(2)}</td><td class="r">${calcLineGross(l, taxIncl).toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="4">No line items</td></tr>'}</tbody>
+      </table>
+      <div class="inv-tot"><span>Taxable Value</span><span>${money(sub)}</span></div>
+      ${igst > 0 ? `<div class="inv-tot"><span>IGST</span><span>${money(igst)}</span></div>` : `<div class="inv-tot"><span>CGST + SGST</span><span>${money(cgst + sgst)}</span></div>`}
+      ${Math.abs(roundOff) > 0.001 ? `<div class="inv-tot"><span>Round Off</span><span>${roundOff > 0 ? '+' : ''}${money(roundOff)}</span></div>` : ''}
+      <div class="inv-tot grand"><span>Grand Total</span><span>${money(total)}</span></div>
+      <div class="inv-tot"><span>Paid</span><span style="color:var(--accent)">${money(paid)}</span></div>
+      ${due > 0.01 ? `<div class="inv-tot" style="color:var(--amber)"><span>Balance Due</span><b>${money(due)}</b></div>` : ''}
+      <div class="action-row" style="margin-top:14px">
+        <button class="btn-primary" id="btn-inv-pdf" type="button" style="flex:1;padding:11px">Save / View PDF</button>
+        <button class="btn-secondary" id="btn-inv-wa" type="button" style="flex:1">Share WhatsApp</button>
+      </div>
+    </div>`;
   $('inv-modal').classList.remove('hidden');
-  $('print-invoice-area').innerHTML = `<div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px"><div><div style="font-size:18px;font-weight:700">${esc(data.store?.name || 'Retail POS')}</div><div>${esc(data.store?.address || '')}</div>${data.store?.gstin ? `<div>GSTIN: ${esc(data.store.gstin)}</div>` : ''}</div><div style="text-align:right"><div style="font-size:15px;font-weight:700">TAX INVOICE</div><div>No: <b>${esc(inv.id)}</b></div><div>Date: ${esc(inv.date || recordISODate(inv))}</div></div></div><div><b>Customer:</b> ${esc(cn)} ${cp ? '('+esc(cp)+')' : ''}</div><table><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST %</th><th class="r">Amount</th></tr></thead><tbody>${items.map(l => `<tr><td>${esc(l.name)}</td><td class="r">${num(l.qty)}</td><td class="r">${num(l.rate).toFixed(2)}</td><td class="r">${num(l.taxRate)}%</td><td class="r">${(num(l.qty)*num(l.rate)*(1-num(l.discPct)/100)*(1+num(l.taxRate)/100)).toFixed(2)}</td></tr>`).join('')}</tbody></table><div style="text-align:right"><div>Taxable: ${money(sub)}</div><div>CGST: ${money(tax/2)} | SGST: ${money(tax/2)}</div><div style="font-size:16px;font-weight:700;margin-top:4px">Grand Total: ${money(total)}</div></div>`;
+
+  $('print-invoice-area').innerHTML = `
+    <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px">
+      <div><div style="font-size:18px;font-weight:700">${esc(data.store?.name || 'Retail POS')}</div><div>${esc(data.store?.address || '')}</div>${data.store?.phone ? `<div>Ph: ${esc(data.store.phone)}</div>` : ''}${data.store?.gstin ? `<div>GSTIN: ${esc(data.store.gstin)}</div>` : ''}</div>
+      <div style="text-align:right"><div style="font-size:15px;font-weight:700">TAX INVOICE</div><div>No: <b>${esc(inv.id)}</b></div><div>Date: ${esc(inv.date || recordISODate(inv))}</div></div>
+    </div>
+    <div><b>Customer:</b> ${esc(cn)} ${cp ? '(' + esc(cp) + ')' : ''}${inv.customerGstin ? ' · GSTIN: ' + esc(inv.customerGstin) : ''}</div>
+    <table><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST %</th><th class="r">Amount</th></tr></thead>
+    <tbody>${items.map(l => `<tr><td>${esc(l.name)}</td><td class="r">${num(l.qty)}</td><td class="r">${num(l.rate).toFixed(2)}</td><td class="r">${num(l.taxRate)}%</td><td class="r">${calcLineGross(l, taxIncl).toFixed(2)}</td></tr>`).join('')}</tbody></table>
+    <div style="text-align:right">
+      <div>Taxable: ${money(sub)}</div>
+      ${igst > 0 ? `<div>IGST: ${money(igst)}</div>` : `<div>CGST: ${money(cgst)} | SGST: ${money(sgst)}</div>`}
+      <div style="font-size:16px;font-weight:700;margin-top:4px">Grand Total: ${money(total)}</div>
+      <div>Paid: ${money(paid)}${due > 0.01 ? ' | Balance Due: ' + money(due) : ''}</div>
+    </div>`;
+
   $('close-inv').onclick = () => $('inv-modal').classList.add('hidden');
   $('inv-modal').onclick = (e) => { if (e.target.id === 'inv-modal') $('inv-modal').classList.add('hidden'); };
   $('btn-inv-pdf').onclick = () => window.AndroidBridge?.printInvoicePdf ? window.AndroidBridge.printInvoicePdf(`Invoice-${inv.id}`) : window.print();
-  $('btn-inv-wa').onclick = () => shareWhatsApp(cp, [`*${data.store?.name || 'Retail POS'}*`, `Invoice: ${inv.id} (${inv.date || recordISODate(inv)})`, `Customer: ${cn}`, '---', ...items.map(l => `${l.name} x${num(l.qty)} @ ₹${num(l.rate).toFixed(2)}`), '---', `Total: ${money(total)}`, due > 0.01 ? `Balance Due: ${money(due)}` : 'Status: PAID'].join('\n'));
+  $('btn-inv-wa').onclick = () => shareWhatsApp(cp, [
+    `*${data.store?.name || 'Retail POS'}*`,
+    `Invoice: ${inv.id} (${inv.date || recordISODate(inv)})`,
+    `Customer: ${cn}`,
+    '---',
+    ...items.map(l => `${l.name} x${num(l.qty)} @ ₹${num(l.rate).toFixed(2)} = ₹${calcLineGross(l, taxIncl).toFixed(2)}`),
+    '---',
+    `Total: ${money(total)}`,
+    paid > 0 ? `Paid: ${money(paid)}` : '',
+    due > 0.01 ? `Balance Due: ${money(due)}` : 'Status: PAID'
+  ].filter(Boolean).join('\n'));
 }
 
 function renderStock() {
   const q = ($('stock-search').value || '').trim().toLowerCase();
-  const list = data.items.filter(it => {
+  const active = data.items.filter(isItemActive);
+  const list = active.filter(it => {
     const s = num(it.stock), mn = itemMinStock(it);
     if (stockFilter === 'low' && !(s > 0 && s <= mn)) return false;
     if (stockFilter === 'out' && !(s <= 0)) return false;
-    return !q || `${it.name || ''} ${it.sku || ''} ${it.hsn || ''}`.toLowerCase().includes(q);
-  }).sort((a, b) => num(a.stock) - num(b.stock)).slice(0, 150);
-  if (!list.length) { $('stock-list').innerHTML = '<div class="empty">No matching items found.</div>'; return; }
+    return !q || `${it.name || ''} ${it.sku || ''} ${it.barcode || ''} ${it.hsn || ''} ${it.brand || ''} ${it.category || ''}`.toLowerCase().includes(q);
+  }).sort((a, b) => num(a.stock) - num(b.stock)).slice(0, 200);
+
+  if (!list.length) {
+    $('stock-list').innerHTML = active.length === 0
+      ? '<div class="empty">No items synced from desktop yet.<br><br>On Windows POS, click the <b>Sync</b> status chip at top-right and run a cloud sync to upload your existing inventory.</div>'
+      : '<div class="empty">No matching items found.</div>';
+    return;
+  }
   $('stock-list').innerHTML = list.map(it => {
     const s = num(it.stock), mn = itemMinStock(it), cls = s <= 0 ? 'out' : s <= mn ? 'low' : '';
-    return `<div class="list-row tap" data-item-id="${esc(it.id)}"><div class="row-main"><div class="row-title">${esc(it.name)}</div><div class="row-sub">SKU: ${esc(it.sku || '-')} · HSN: ${esc(it.hsn || '-')} · GST ${num(it.taxRate)}%</div></div><div class="row-right"><div class="row-amt">${money(itemRate(it))}</div><span class="pill ${cls}">${s <= 0 ? 'OUT' : s <= mn ? 'LOW ('+s+')' : 'Stock: '+s}</span></div></div>`;
+    const unit = it.unit || 'PCS';
+    return `<div class="list-row tap" data-item-id="${esc(it.id)}"><div class="row-main"><div class="row-title">${esc(it.name)}</div><div class="row-sub">SKU: ${esc(it.sku || '-')} · HSN: ${esc(it.hsn || '-')} · GST ${num(it.taxRate)}%</div></div><div class="row-right"><div class="row-amt">${money(itemRate(it))}</div><span class="pill ${cls}">${s <= 0 ? 'OUT' : s <= mn ? 'LOW (' + s + ' ' + esc(unit) + ')' : s + ' ' + esc(unit)}</span></div></div>`;
   }).join('');
   $('stock-list').querySelectorAll('[data-item-id]').forEach(el => el.addEventListener('click', () => openRateModal(el.dataset.itemId)));
 }
 
 function openRateModal(itemId) {
   const it = data.items.find(x => x.id === itemId); if (!it) return;
-  $('rate-modal').innerHTML = `<div class="modal"><div class="modal-h"><h2>Update Selling Rate</h2><button class="close-btn" id="close-rate" type="button">×</button></div><div style="font-size:13.5px;margin-bottom:10px"><b>${esc(it.name)}</b><br><span style="color:var(--muted);font-size:12px">Stock: ${num(it.stock)}</span></div><input id="new-rate-inp" class="search" type="number" step="0.01" value="${itemRate(it)}" /><div class="action-row"><button class="btn-secondary" id="cancel-rate" type="button" style="flex:1">Cancel</button><button class="btn-primary" id="save-rate" type="button" style="flex:1;padding:10px">Save Rate</button></div></div>`;
+  $('rate-modal').innerHTML = `
+    <div class="modal">
+      <div class="modal-h"><h2>Edit Item Price / Reorder</h2><button class="close-btn" id="close-rate" type="button">×</button></div>
+      <div style="font-size:13.5px;margin-bottom:8px"><b>${esc(it.name)}</b><br><span style="color:var(--muted);font-size:12px">Stock: ${num(it.stock)} ${esc(it.unit || 'PCS')} · Purchase: ${money(it.purchaseRate)}</span></div>
+      <label class="field-lbl" for="new-rate-inp">Selling Rate (₹)</label>
+      <input id="new-rate-inp" class="search" type="number" step="0.01" value="${itemRate(it)}" />
+      <label class="field-lbl" for="new-reorder-inp">Low Stock Alert Level</label>
+      <input id="new-reorder-inp" class="search" type="number" step="1" value="${itemMinStock(it)}" />
+      <div class="action-row">
+        <button class="btn-secondary" id="cancel-rate" type="button" style="flex:1">Cancel</button>
+        <button class="btn-primary" id="save-rate" type="button" style="flex:1;padding:10px">Save Changes</button>
+      </div>
+    </div>`;
   $('rate-modal').classList.remove('hidden');
   $('close-rate').onclick = $('cancel-rate').onclick = () => $('rate-modal').classList.add('hidden');
+  $('rate-modal').onclick = (e) => { if (e.target.id === 'rate-modal') $('rate-modal').classList.add('hidden'); };
   $('save-rate').onclick = async () => {
-    const val = parseFloat($('new-rate-inp').value); if (!Number.isFinite(val) || val < 0) return toast('Invalid price');
+    const val = parseFloat($('new-rate-inp').value);
+    const reord = parseFloat($('new-reorder-inp').value);
+    if (!Number.isFinite(val) || val < 0) return toast('Enter a valid selling rate');
+    if (!Number.isFinite(reord) || reord < 0) return toast('Enter a valid reorder level');
     try {
-      const payload = { rate: val, _updatedAt: Date.now(), _clientId: 'owner-android' };
-      if ('saleRate' in it) payload.saleRate = val;
-      if ('sellingPrice' in it) payload.sellingPrice = val;
+      const payload = { sellingRate: val, reorder: reord, _updatedAt: Date.now(), _clientId: 'owner-android' };
+      if ('rate' in it) payload.rate = val;
       await updateDoc(doc(db, 'stores', currentUser.uid, 'items', String(it.id)), payload);
-      $('rate-modal').classList.add('hidden'); toast('Selling rate updated');
+      $('rate-modal').classList.add('hidden'); toast('Item updated & synced');
     } catch (e) { toast('Update failed: ' + (e?.message || e)); }
   };
 }
 
 function renderDues() {
   const q = ($('due-search').value || '').trim().toLowerCase();
-  const dues = data.customers.filter(c => num(c.receivables) > 0.01).filter(c => !q || `${c.name || ''} ${c.phone || c.mobile || ''}`.toLowerCase().includes(q)).sort((a, b) => num(b.receivables) - num(a.receivables));
+  const dues = data.customers.filter(c => c.id !== 'c0' && num(c.receivables) > 0.01)
+    .filter(c => !q || `${c.name || ''} ${c.phone || c.mobile || ''}`.toLowerCase().includes(q))
+    .sort((a, b) => num(b.receivables) - num(a.receivables));
+
   $('dues-summary').innerHTML = `<div class="card" style="display:flex;justify-content:space-between;align-items:center"><div><div class="kpi-label">Pending Customer Receivables</div><div class="kpi-val amber">${money(dues.reduce((s,c)=>s+num(c.receivables),0))}</div></div><div style="font-size:12px;color:var(--muted)">${dues.length} customers</div></div>`;
   if (!dues.length) { $('dues-list').innerHTML = '<div class="empty">No pending customer dues.</div>'; return; }
+
   $('dues-list').innerHTML = dues.map(c => {
     const ph = String(c.phone || c.mobile || '').trim();
+    const openCount = data.invoices.filter(i => i.customerId === c.id && invDue(i) > 0.01).length;
     const msg = `Namaste ${c.name}, a reminder from ${data.store?.name || 'our shop'} that your pending balance is ${money(c.receivables)}. Thank you!`;
-    return `<div class="list-row"><div class="row-main"><div class="row-title">${esc(c.name)}</div><div class="row-sub">${ph ? esc(ph) : 'No phone saved'}</div><div class="action-row">${ph ? `<a class="mini-btn call" href="tel:${esc(ph)}">Call</a>` : ''}<button class="mini-btn wa" type="button" data-wa-phone="${esc(ph)}" data-wa-msg="${esc(msg)}">WhatsApp</button></div></div><div class="row-right"><div class="row-amt" style="color:var(--amber)">${money(c.receivables)}</div></div></div>`;
+    return `<div class="list-row"><div class="row-main"><div class="row-title">${esc(c.name)}</div><div class="row-sub">${ph ? esc(ph) : 'No phone saved'}${openCount ? ' · ' + openCount + ' due bill' + (openCount > 1 ? 's' : '') : ''}</div><div class="action-row">${ph ? `<a class="mini-btn call" href="tel:${esc(ph)}">Call</a>` : ''}<button class="mini-btn wa" type="button" data-wa-phone="${esc(ph)}" data-wa-msg="${esc(msg)}">WhatsApp</button></div></div><div class="row-right"><div class="row-amt" style="color:var(--amber)">${money(c.receivables)}</div></div></div>`;
   }).join('');
   $('dues-list').querySelectorAll('[data-wa-msg]').forEach(b => b.addEventListener('click', () => shareWhatsApp(b.dataset.waPhone, b.dataset.waMsg)));
 }
 
 function renderReports() {
-  const ym = $('gst-month').value || localISODate().slice(0, 7);
-  const mInv = data.invoices.filter(i => !isVoided(i) && recordISODate(i).startsWith(ym));
+  const ym = reportYM;
+  $('month-label').textContent = formatYM(ym);
+
+  const mInv = data.invoices.filter(i => isActiveSale(i) && recordISODate(i).startsWith(ym));
   const mRet = data.returns.filter(r => recordISODate(r).startsWith(ym));
-  const mBills = data.bills.filter(b => recordISODate(b).startsWith(ym));
-  const salesTax = mInv.reduce((s, i) => s + num(i.tax), 0), salesGross = mInv.reduce((s, i) => s + invTotal(i), 0);
-  const salesTaxable = mInv.reduce((s, i) => s + num(i.subTotal ?? (invTotal(i) - num(i.tax))), 0);
-  const retTotal = mRet.reduce((s, r) => s + num(r.total), 0), itcTax = mBills.reduce((s, b) => s + num(b.tax), 0);
-  const openPayables = data.bills.filter(b => num(b.balance) > 0.01);
+  const mBills = data.bills.filter(b => b.status !== 'Void' && b.status !== 'Draft' && recordISODate(b).startsWith(ym));
+
+  let salesTaxable = 0, outCgst = 0, outSgst = 0, outIgst = 0, salesGross = 0, b2bCount = 0, b2cCount = 0;
+  mInv.forEach(i => {
+    const s = invSummary(i);
+    const tax = invTax(i);
+    salesTaxable += invSubTotal(i);
+    salesGross += invTotal(i);
+    if (s.cgst !== undefined || s.sgst !== undefined || s.igst !== undefined) {
+      outCgst += num(s.cgst); outSgst += num(s.sgst); outIgst += num(s.igst);
+    } else if (s.interState) {
+      outIgst += tax;
+    } else {
+      outCgst += tax / 2; outSgst += tax / 2;
+    }
+    if (String(i.customerGstin || '').trim().length >= 15) b2bCount++; else b2cCount++;
+  });
+
+  const retTotal = mRet.reduce((s, r) => s + num(r.total ?? r.refundTotal ?? r.refundAmount ?? r.summary?.total ?? 0), 0);
+  const itcTax = mBills.reduce((s, b) => s + num(b.tax ?? b.taxSum ?? b.gst ?? b.summary?.taxSum ?? 0), 0);
+  const openPayables = data.bills.filter(b => b.status !== 'Void' && b.status !== 'Draft' && num(b.balance) > 0.01);
+  const errList = Object.entries(syncErrors);
 
   $('reports-content').innerHTML = `
     <div class="card">
       <div class="card-title"><span>GSTR-1 Quick Summary (${esc(ym)})</span><span>${mInv.length} bills</span></div>
       <div class="inv-tot"><span>Taxable Sales</span><b>${money(salesTaxable)}</b></div>
-      <div class="inv-tot"><span>Est. CGST (50%)</span><b>${money(salesTax / 2)}</b></div>
-      <div class="inv-tot"><span>Est. SGST (50%)</span><b>${money(salesTax / 2)}</b></div>
-      <div class="inv-tot"><span>Gross Sales</span><b>${money(salesGross)}</b></div>
+      <div class="inv-tot"><span>CGST</span><b>${money(outCgst)}</b></div>
+      <div class="inv-tot"><span>SGST</span><b>${money(outSgst)}</b></div>
+      ${outIgst > 0 ? `<div class="inv-tot"><span>IGST</span><b>${money(outIgst)}</b></div>` : ''}
+      <div class="inv-tot"><span>Gross Sales (${b2bCount} B2B · ${b2cCount} B2C)</span><b>${money(salesGross)}</b></div>
       <div class="inv-tot"><span>Returns</span><b style="color:var(--red)">-${money(retTotal)}</b></div>
       <div class="inv-tot grand"><span>Purchase ITC</span><span>${money(itcTax)}</span></div>
     </div>
@@ -458,11 +680,23 @@ function renderReports() {
       ${openPayables.slice(0,15).map(b => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><div><b>${esc(b.id)}</b><div style="font-size:11.5px;color:var(--muted)">${esc(data.vendors.find(x=>x.id===b.vendorId)?.name || b.vendorName || 'Vendor')}</div></div><b style="color:var(--blue)">${money(b.balance)}</b></div>`).join('') || '<div class="empty" style="padding:10px">No open vendor payables.</div>'}
     </div>
     <div class="card">
+      <div class="card-title"><span>Cloud Sync Counts</span><span>v1.0.3</span></div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.6">
+        Items: <b style="color:var(--text)">${data.items.length}</b> ·
+        Bills: <b style="color:var(--text)">${data.invoices.length}</b> ·
+        Customers: <b style="color:var(--text)">${data.customers.length}</b> ·
+        Purchases: <b style="color:var(--text)">${data.bills.length}</b> ·
+        Staff: <b style="color:var(--text)">${data.staff.length}</b>
+        ${errList.length ? `<div style="color:var(--red);margin-top:6px">Errors: ${esc(errList.map(([k,v]) => k + ': ' + v).join(', '))}</div>` : ''}
+      </div>
+    </div>
+    <div class="card">
       <div class="card-title"><span>Store Account &amp; Link Code</span></div>
       <div style="font-size:12.5px;color:var(--muted);margin-bottom:6px">Signed in as <b style="color:var(--text)">${esc(currentUser?.email || '')}</b></div>
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px;font-family:monospace;font-size:12px;word-break:break-all;margin-bottom:10px">${esc(currentUser?.uid || '')}</div>
       <div class="action-row"><button id="btn-copy-uid" class="btn-secondary" type="button" style="flex:1">Copy Link Code</button><button id="btn-signout" class="btn-danger" type="button" style="flex:1">Sign Out</button></div>
     </div>`;
+
   $('btn-copy-uid').onclick = () => copyText(currentUser?.uid || '');
   $('btn-signout').onclick = async () => {
     clearSubs(); try { await signOut(auth); } catch (_) {}
@@ -472,19 +706,28 @@ function renderReports() {
 }
 
 function subscribeOwner(uid) {
-  clearSubs(); setSyncStatus('warn', 'Syncing store...');
+  clearSubs();
+  Object.keys(syncErrors).forEach(k => delete syncErrors[k]);
+  setSyncStatus('warn', 'Syncing store...');
   unsubs.push(onSnapshot(doc(db, 'stores', uid, 'meta', 'settings'), { includeMetadataChanges: true }, (snap) => {
+    delete syncErrors.settings;
     if (snap.exists()) data.store = snap.data().store || {};
     setSyncStatus(snap.metadata.fromCache ? 'warn' : 'ok', snap.metadata.fromCache ? 'Offline Cache' : 'Live Synced');
     renderAll();
-  }, (err) => setSyncStatus('err', err.code || 'Sync error')));
-  ['items', 'invoices', 'customers', 'bills', 'vendors', 'returns', 'staff'].forEach(col => {
-    unsubs.push(onSnapshot(collection(db, 'stores', uid, col), (snap) => { data[col] = snap.docs.map(d => d.data()); renderAll(); }, () => {}));
+  }, (err) => { syncErrors.settings = err.code || err.message; setSyncStatus('err', err.code || 'Sync error'); renderReports(); }));
+
+  ['items', 'invoices', 'customers', 'bills', 'vendors', 'returns', 'customerPayments', 'staff'].forEach(col => {
+    unsubs.push(onSnapshot(collection(db, 'stores', uid, col), (snap) => {
+      delete syncErrors[col];
+      data[col] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      renderAll();
+    }, (err) => { syncErrors[col] = err.code || err.message; renderReports(); }));
   });
 }
 
-$('gst-month').value = localISODate().slice(0, 7);
-$('gst-month').addEventListener('change', renderReports);
+$('month-label').textContent = formatYM(reportYM);
+$('month-prev').addEventListener('click', () => shiftMonth(-1));
+$('month-next').addEventListener('click', () => shiftMonth(1));
 $('bill-search').addEventListener('input', renderBills);
 $('stock-search').addEventListener('input', renderStock);
 $('due-search').addEventListener('input', renderDues);

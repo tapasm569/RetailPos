@@ -16,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -76,7 +77,10 @@ class MainActivity : AppCompatActivity() {
                 assetLoader.shouldInterceptRequest(request.url)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url; val scheme = url.scheme?.lowercase() ?: ""
-                if (scheme == "tel" || url.host?.contains("wa.me") == true || url.host?.contains("api.whatsapp.com") == true) {
+                if (scheme == "tel") {
+                    return try { startActivity(Intent(Intent.ACTION_DIAL, url)); true } catch (_: Exception) { true }
+                }
+                if (url.host?.contains("wa.me") == true || url.host?.contains("api.whatsapp.com") == true) {
                     return try { startActivity(Intent(Intent.ACTION_VIEW, url)); true } catch (_: Exception) { true }
                 }
                 return false
@@ -103,17 +107,39 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun shareWhatsApp(phone: String, text: String) = runOnUiThread {
             val digits = phone.replace(Regex("[^0-9]"), "")
             val intl = if (digits.length == 10) "91$digits" else digits
-            val url = if (intl.isNotEmpty()) "https://api.whatsapp.com/send?phone=$intl&text=${Uri.encode(text)}"
-                      else "https://api.whatsapp.com/send?text=${Uri.encode(text)}"
-            for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(pkg)); return@runOnUiThread } catch (_: Exception) {}
+            if (intl.isNotEmpty()) {
+                val url = "https://api.whatsapp.com/send?phone=$intl&text=${Uri.encode(text)}"
+                for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(pkg)); return@runOnUiThread } catch (_: Exception) {}
+                }
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); return@runOnUiThread } catch (_: Exception) {}
+            } else {
+                for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            setPackage(pkg)
+                        }
+                        startActivity(send); return@runOnUiThread
+                    } catch (_: Exception) {}
+                }
             }
-            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
+            try {
+                val fallback = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }
+                startActivity(Intent.createChooser(fallback, "Share via"))
+            } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, "No app available to share", Toast.LENGTH_SHORT).show()
+            }
         }
         @JavascriptInterface fun printInvoicePdf(jobTitle: String) = runOnUiThread {
-            val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
-            val title = jobTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "Invoice" }
-            pm.print(title, webView.createPrintDocumentAdapter(title), PrintAttributes.Builder().build())
+            try {
+                val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                val title = jobTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "Invoice" }
+                pm.print(title, webView.createPrintDocumentAdapter(title), PrintAttributes.Builder().build())
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Print failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
         }
         @JavascriptInterface fun copyText(text: String) = runOnUiThread {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("RetailPOS", text))
