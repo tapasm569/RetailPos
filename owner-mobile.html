@@ -185,13 +185,16 @@
     z-index: 100; opacity: 0; pointer-events: none; transition: opacity 0.2s; max-width: 90%; text-align: center;
   }
   #toast.show { opacity: 1; }
+  .upd-track { width: 100%; height: 8px; background: var(--card2); border-radius: 999px; overflow: hidden; margin: 10px 0 6px; border: 1px solid var(--border); }
+  .upd-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.2s; }
+  .upd-notes { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font-size: 12px; color: var(--muted); max-height: 150px; overflow-y: auto; white-space: pre-line; margin: 10px 0; line-height: 1.45; }
   #print-invoice-area { display: none; }
   @media print {
     html, body {
       height: auto !important; width: auto !important; overflow: visible !important;
       background: #fff !important; color: #000 !important;
     }
-    header, #pager, nav, #auth-view, #inv-modal, #rate-modal, #toast { display: none !important; }
+    header, #pager, nav, #auth-view, #inv-modal, #rate-modal, #update-modal, #toast { display: none !important; }
     #print-invoice-area {
       display: block !important; position: static !important;
       background: #fff !important; color: #000 !important;
@@ -265,6 +268,7 @@
 </nav>
 <div id="inv-modal" class="modal-bg hidden"></div>
 <div id="rate-modal" class="modal-bg hidden"></div>
+<div id="update-modal" class="modal-bg hidden"></div>
 <div id="print-invoice-area"></div>
 <div id="toast"></div>
 <script type="module">
@@ -283,6 +287,7 @@ const syncErrors = {};
 let currentUser = null, unsubs = [], dashRange = 'today', stockFilter = 'all', activeTab = 0;
 
 const $ = (id) => document.getElementById(id);
+const APP_VERSION = String(window.AndroidBridge?.getAppVersion?.() || '1.0.9').replace(/^v/i, '');
 const safeDocId = (id) => String(id || '').replace(/\//g, '_');
 const validateGstinChecksum = (gstin) => {
   const g = String(gstin || '').trim().toUpperCase();
@@ -346,6 +351,7 @@ $('pager').addEventListener('scroll', () => {
 document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => goTab(Number(b.dataset.tab))));
 window.handleAndroidBack = () => {
   if (!$('inv-modal').classList.contains('hidden')) { $('inv-modal').classList.add('hidden'); return true; }
+  if (!$('update-modal').classList.contains('hidden')) { $('update-modal').classList.add('hidden'); return true; }
   if (!$('rate-modal').classList.contains('hidden')) { $('rate-modal').classList.add('hidden'); return true; }
   if (activeTab !== 0) { goTab(0); return true; }
   return false;
@@ -755,7 +761,7 @@ function renderReports() {
       ${openPayables.slice(0,15).map(b => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px"><div><b>${esc(b.id)}</b><div style="font-size:11.5px;color:var(--muted)">${esc(data.vendors.find(x=>x.id===b.vendorId)?.name || b.vendorName || 'Vendor')}</div></div><b style="color:var(--blue)">${money(b.balance)}</b></div>`).join('') || '<div class="empty" style="padding:10px">No open vendor payables.</div>'}
     </div>
     <div class="card">
-      <div class="card-title"><span>Cloud Sync Counts</span><span>v1.0.8</span></div>
+      <div class="card-title"><span>Cloud Sync Counts</span><span>v${esc(APP_VERSION)}</span></div>
       <div style="font-size:12px;color:var(--muted);line-height:1.6">
         Items: <b style="color:var(--text)">${data.items.length}</b> ·
         Bills: <b style="color:var(--text)">${data.invoices.length}</b> ·
@@ -766,12 +772,18 @@ function renderReports() {
       </div>
     </div>
     <div class="card">
+      <div class="card-title"><span>App Updates</span><span>v${esc(APP_VERSION)}</span></div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">Check GitHub Releases for the latest Retail POS Owner Android APK and install directly inside the app.</div>
+      <button id="btn-check-update" class="btn-secondary" type="button" style="width:100%">Check for Updates</button>
+    </div>
+    <div class="card">
       <div class="card-title"><span>Store Account &amp; Link Code</span></div>
       <div style="font-size:12.5px;color:var(--muted);margin-bottom:6px">Signed in as <b style="color:var(--text)">${esc(currentUser?.email || '')}</b></div>
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px;font-family:monospace;font-size:12px;word-break:break-all;margin-bottom:10px">${esc(currentUser?.uid || '')}</div>
       <div class="action-row"><button id="btn-copy-uid" class="btn-secondary" type="button" style="flex:1">Copy Link Code</button><button id="btn-signout" class="btn-danger" type="button" style="flex:1">Sign Out</button></div>
     </div>`;
 
+  $('btn-check-update').onclick = () => triggerUpdateCheck(true);
   $('btn-copy-uid').onclick = () => copyText(currentUser?.uid || '');
   $('btn-signout').onclick = async () => {
     clearSubs(); try { await signOut(auth); } catch (_) {}
@@ -828,6 +840,130 @@ onAuthStateChanged(auth, (u) => {
 });
 window.addEventListener('online', () => setSyncStatus('ok', 'Live Synced'));
 window.addEventListener('offline', () => setSyncStatus('warn', 'Offline Mode'));
+
+let latestUpdateInfo = null;
+
+function openUpdateModal(info) {
+  latestUpdateInfo = info;
+  const hasApk = Boolean(info.downloadUrl);
+  $('update-modal').innerHTML = `
+    <div class="modal">
+      <div class="modal-h"><h2>Update Available — v${esc(info.latestVersion)}</h2><button class="close-btn" id="close-upd" type="button">×</button></div>
+      <div class="grid-2" style="margin-bottom:8px">
+        <div class="kpi" style="padding:10px"><div class="kpi-label">Installed</div><div style="font-size:15px;font-weight:800">v${esc(info.currentVersion)}</div></div>
+        <div class="kpi" style="padding:10px"><div class="kpi-label">Latest</div><div style="font-size:15px;font-weight:800;color:var(--accent)">v${esc(info.latestVersion)}</div></div>
+      </div>
+      ${info.releaseNotes ? `<div class="upd-notes">${esc(info.releaseNotes)}</div>` : ''}
+      <div id="upd-prog-wrap" class="hidden">
+        <div class="upd-track"><div id="upd-bar" class="upd-fill"></div></div>
+        <div id="upd-status" style="font-size:12px;color:var(--muted);margin-bottom:8px">Preparing download...</div>
+      </div>
+      <div class="action-row" style="margin-top:10px">
+        ${hasApk ? `<button id="btn-upd-install" class="btn-primary" type="button" style="flex:1;padding:11px">Download &amp; Install</button>` : ''}
+        <button id="btn-upd-github" class="btn-secondary" type="button">GitHub</button>
+        <button id="btn-upd-later" class="btn-secondary" type="button">Later</button>
+      </div>
+    </div>`;
+  $('update-modal').classList.remove('hidden');
+  $('close-upd').onclick = $('btn-upd-later').onclick = () => $('update-modal').classList.add('hidden');
+  $('update-modal').onclick = (e) => { if (e.target.id === 'update-modal') $('update-modal').classList.add('hidden'); };
+  $('btn-upd-github').onclick = () => {
+    if (window.AndroidBridge?.openExternalUrl) window.AndroidBridge.openExternalUrl(info.releaseUrl);
+    else window.open(info.releaseUrl, '_blank');
+  };
+  if (hasApk) {
+    $('btn-upd-install').onclick = () => {
+      $('btn-upd-install').disabled = true;
+      $('upd-prog-wrap').classList.remove('hidden');
+      $('upd-status').style.color = 'var(--muted)';
+      $('upd-status').textContent = 'Starting download...';
+      if (window.AndroidBridge?.downloadAndInstallApk) {
+        window.AndroidBridge.downloadAndInstallApk(info.downloadUrl, info.fileName || ('RetailPOS-Owner-' + info.latestVersion + '.apk'));
+      } else {
+        window.open(info.downloadUrl, '_blank');
+      }
+    };
+  }
+}
+
+window.onUpdateCheckResult = (jsonStr) => {
+  try {
+    const res = JSON.parse(jsonStr);
+    if (!res.ok) {
+      if (res.manual) toast('Update check failed: ' + (res.error || 'Network error'));
+      return;
+    }
+    if (res.updateAvailable) {
+      openUpdateModal(res);
+    } else if (res.manual) {
+      toast('You are on the latest version (v' + res.currentVersion + ')');
+    }
+  } catch (e) {
+    if (e) toast('Update parse error');
+  }
+};
+
+window.onUpdateProgress = (pct, dlKb, totKb) => {
+  const wrap = $('upd-prog-wrap'), bar = $('upd-bar'), stEl = $('upd-status');
+  if (wrap) wrap.classList.remove('hidden');
+  if (bar && pct >= 0) bar.style.width = Math.min(100, Math.max(0, pct)) + '%';
+  if (stEl) {
+    stEl.style.color = 'var(--muted)';
+    const dlMb = (dlKb / 1024).toFixed(2);
+    stEl.textContent = totKb > 0
+      ? `Downloading... ${pct}% (${dlMb} / ${(totKb / 1024).toFixed(2)} MB)`
+      : `Downloading... ${dlMb} MB`;
+  }
+};
+
+window.onUpdateReady = () => {
+  const stEl = $('upd-status'), btn = $('btn-upd-install');
+  if (stEl) { stEl.style.color = 'var(--accent)'; stEl.textContent = 'Download complete — tap Install in the Android prompt.'; }
+  if (btn) { btn.disabled = false; btn.textContent = 'Install Again'; }
+};
+
+window.onUpdateError = (msg) => {
+  const stEl = $('upd-status'), btn = $('btn-upd-install');
+  if (stEl) { stEl.style.color = 'var(--red)'; stEl.textContent = msg || 'Update download failed.'; }
+  if (btn) btn.disabled = false;
+  toast(msg || 'Update failed');
+};
+
+function triggerUpdateCheck(manual = false) {
+  if (!navigator.onLine) {
+    if (manual) toast('Connect to the internet to check for updates');
+    return;
+  }
+  if (manual) toast('Checking for updates...');
+  if (window.AndroidBridge?.checkAppUpdate) {
+    window.AndroidBridge.checkAppUpdate(Boolean(manual));
+    return;
+  }
+  // Browser fallback
+  fetch('https://api.github.com/repos/tapasm569/RetailPos/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(r => r.json())
+    .then(rel => {
+      const latest = String(rel.tag_name || '').replace(/^v/i, '');
+      const apk = (rel.assets || []).find(a => /.apk$/i.test(a.name || ''));
+      const cmp = (a, b) => {
+        const pa = a.split('.').map(n => parseInt(n, 10) || 0);
+        const pb = b.split('.').map(n => parseInt(n, 10) || 0);
+        for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+        return 0;
+      };
+      window.onUpdateCheckResult(JSON.stringify({
+        ok: true, manual, currentVersion: APP_VERSION, latestVersion: latest,
+        updateAvailable: Boolean(latest && cmp(latest, APP_VERSION) > 0),
+        releaseNotes: String(rel.body || '').slice(0, 700),
+        releaseUrl: rel.html_url || 'https://github.com/tapasm569/RetailPos/releases',
+        downloadUrl: apk?.browser_download_url || '', fileName: apk?.name || ''
+      }));
+    })
+    .catch(e => { if (manual) toast('Update check failed: ' + (e?.message || e)); });
+}
+
+// Auto-check silently 3.5s after launch
+setTimeout(() => triggerUpdateCheck(false), 3500);
 </script>
 </body>
 </html>
