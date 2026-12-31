@@ -5,6 +5,8 @@ const LINKED_STORE_KEY = 'retail_pos_linked_store_uid';
 const LOCAL_API_KEY = 'retail_pos_gst_apikey_local';
 const SYNC_QUEUE_PREFIX = 'retail_pos_sync_queue_v1_';
 const LOCAL_COUNTER_CODE_KEY = 'retail_pos_counter_code_local_v1';
+const LOCAL_USE_COUNTER_CODE_KEY = 'retail_pos_use_counter_code_v1';
+const LOCAL_COUNTER_CONFIGURED_KEY = 'retail_pos_counter_configured_v1';
 const LOCAL_INV_SEQ_KEY = 'retail_pos_inv_seq_local_v1';
 
 function safeDocId(id) {
@@ -16,23 +18,41 @@ function validateCounterCode(raw) {
   return /^[A-Z0-9]{1,3}$/.test(clean) ? clean : '';
 }
 
+function isCounterConfiguredOnThisPc() {
+  try { return localStorage.getItem(LOCAL_COUNTER_CONFIGURED_KEY) === '1'; } catch (_) { return false; }
+}
+
+function markCounterConfiguredOnThisPc() {
+  try { localStorage.setItem(LOCAL_COUNTER_CONFIGURED_KEY, '1'); } catch (_) {}
+}
+
+function isUsingCounterCode() {
+  if (typeof IS_SALESPERSON_APP !== 'undefined' && IS_SALESPERSON_APP) return true;
+  if (typeof isSalespersonMode === 'function' && isSalespersonMode()) return true;
+  try {
+    const v = localStorage.getItem(LOCAL_USE_COUNTER_CODE_KEY);
+    if (v === '0') return false;
+    if (v === '1') return true;
+  } catch (_) {}
+  return false;
+}
+
+function setUseCounterCode(enabled) {
+  try { localStorage.setItem(LOCAL_USE_COUNTER_CODE_KEY, enabled ? '1' : '0'); } catch (_) {}
+}
+
 function getLocalCounterCode() {
   try {
     const saved = validateCounterCode(localStorage.getItem(LOCAL_COUNTER_CODE_KEY));
     if (saved) return saved;
   } catch (_) {}
-  const existing = typeof st !== 'undefined' ? validateCounterCode(st?.store?.counterCode) : '';
-  let fallback = (!IS_SALESPERSON_APP && existing) ? existing : '';
-  if (!fallback) {
-    if (IS_SALESPERSON_APP) {
-      const rnd = Math.random().toString(36).replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 2).padEnd(2, '1');
-      fallback = 'S' + rnd;
-    } else {
-      fallback = 'C1';
-    }
+  if (typeof IS_SALESPERSON_APP !== 'undefined' && IS_SALESPERSON_APP) {
+    const rnd = Math.random().toString(36).replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 2).padEnd(2, '1');
+    const fallback = 'S' + rnd;
+    setLocalCounterCode(fallback);
+    return fallback;
   }
-  setLocalCounterCode(fallback);
-  return fallback;
+  return '';
 }
 
 function setLocalCounterCode(raw) {
@@ -56,6 +76,18 @@ function setLocalInvSeq(seqKey, nextSeq) {
     map[seqKey] = nextSeq;
     localStorage.setItem(LOCAL_INV_SEQ_KEY, JSON.stringify(map));
   } catch (_) {}
+}
+
+function validateCustomInvoiceNo(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return { ok: false, error: 'Invoice number cannot be empty' };
+  if (s.length > 16) return { ok: false, error: 'GST Rule 46(b): Invoice number cannot exceed 16 characters' };
+  if (!/^[A-Z0-9][A-Z0-9/-]*$/.test(s) || s.includes('//') || s.endsWith('/')) {
+    return { ok: false, error: 'Allowed GST characters only: A-Z, 0-9, hyphen (-), and slash (/)' };
+  }
+  const dup = (st?.invoices || []).some(inv => !inv?.deleted && String(inv?.id || '').toUpperCase() === s);
+  if (dup) return { ok: false, error: `Invoice number "${s}" already exists` };
+  return { ok: true, value: s };
 }
 
 let IS_SALESPERSON_APP = new URLSearchParams(window.location.search).get('app') === 'salesperson';
@@ -108,27 +140,108 @@ function getFinancialYearCode(d = new Date()) {
   return `${String(startY % 100).padStart(2, '0')}${String(endY % 100).padStart(2, '0')}`;
 }
 
-// GST Rule 46(b): Consecutive serial number <= 16 chars per FY + per-PC counter (no C10/C11 truncation)
-function genInvoiceNo() {
+// GST Rule 46(b): Consecutive serial number <= 16 chars (optional Counter Code + Custom Prefix/Start/FY)
+function buildInvoiceSeriesPrefix(opts = {}) {
   const fy = getFinancialYearCode(new Date());
-  const cc = getLocalCounterCode();
-  const maxPfx = cc.length >= 3 ? 2 : 3;
-  const pfx = (st?.store?.prefix || 'INV').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, maxPfx) || 'IN';
-  const seriesPrefix = `${pfx}${cc}/${fy}/`;
-  const seqKey = `${fy}:${cc}`;
+  const useCounter = opts.useCounter !== undefined ? Boolean(opts.useCounter) : isUsingCounterCode();
+  const ccRaw = opts.counterCode !== undefined ? opts.counterCode : getLocalCounterCode();
+  const cc = useCounter ? (validateCounterCode(ccRaw) || 'C1') : '';
+  const includeFy = opts.includeFy !== undefined ? Boolean(opts.includeFy) : (st?.store?.invIncludeFy !== false);
+  const rawPfx = String(opts.prefix !== undefined ? opts.prefix : (st?.store?.prefix || 'INV'))
+    .trim().toUpperCase().replace(/[^A-Z0-9/-]/g, '');
+
+  if (includeFy) {
+    const cleanPfx = rawPfx.replace(/[^A-Z0-9]/g, '') || 'INV';
+    if (cc) {
+      const maxPfx = Math.max(1, 5 - cc.length);
+      return `${cleanPfx.slice(0, maxPfx)}${cc}/${fy}/`;
+    }
+    return `${cleanPfx.slice(0, 5)}/${fy}/`;
+  } else {
+    if (cc) {
+      const cleanPfx = rawPfx.replace(/[^A-Z0-9-]/g, '').replace(/^-+|-+$/g, '') || 'INV';
+      const maxPfx = Math.max(1, 10 - cc.length);
+      return `${cleanPfx.slice(0, maxPfx)}${cc}-`;
+    }
+    const sep = rawPfx.endsWith('/') ? '/' : '-';
+    const cleanPfx = rawPfx.replace(/[/-]+$/g, '') || 'INV';
+    return `${cleanPfx.slice(0, 10)}${sep}`;
+  }
+}
+
+function previewNextInvoiceNo(opts = {}) {
+  const seriesPrefix = buildInvoiceSeriesPrefix(opts);
+  const startNo = Math.max(1, Math.floor(Number(opts.startNo !== undefined ? opts.startNo : (st?.store?.invStartNo || 1)) || 1));
   const localMap = getLocalInvSeqMap();
-  let maxSeq = Math.max(Number(localMap[seqKey] || 0), Number(st?.store?.invSeqMap?.[seqKey] || 0));
-  (st.invoices || []).forEach(inv => {
-    const id = String(inv?.id || '');
+  let maxSeq = Math.max(startNo - 1, Number(localMap[seriesPrefix] || 0));
+  (st?.invoices || []).forEach(inv => {
+    const id = String(inv?.id || '').toUpperCase();
     if (id.startsWith(seriesPrefix)) {
-      const tail = parseInt(id.slice(seriesPrefix.length), 10);
-      if (Number.isFinite(tail) && tail > maxSeq) maxSeq = tail;
+      const tail = id.slice(seriesPrefix.length);
+      if (/^\d+$/.test(tail)) {
+        const n = parseInt(tail, 10);
+        if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+      }
     }
   });
-  const nextSeq = maxSeq + 1;
-  setLocalInvSeq(seqKey, nextSeq);
-  const seqStr = String(nextSeq).padStart(4, '0');
-  return `${seriesPrefix}${seqStr}`;
+  let seq = maxSeq + 1;
+  while (true) {
+    const cand = `${seriesPrefix}${String(seq).padStart(4, '0')}`;
+    const exists = (st?.invoices || []).some(inv => String(inv?.id || '').toUpperCase() === cand);
+    if (!exists) return cand;
+    seq++;
+  }
+}
+
+function genInvoiceNo() {
+  const seriesPrefix = buildInvoiceSeriesPrefix();
+  const nextId = previewNextInvoiceNo();
+  const tail = parseInt(nextId.slice(seriesPrefix.length), 10);
+  if (Number.isFinite(tail)) setLocalInvSeq(seriesPrefix, tail);
+  return nextId;
+}
+
+function detectUsedCounterCodes() {
+  const counts = {};
+  (st?.invoices || []).forEach(inv => {
+    if (!inv || inv.deleted) return;
+    if (inv.counterCode) {
+      const c = validateCounterCode(inv.counterCode);
+      if (c) { counts[c] = (counts[c] || 0) + 1; return; }
+    }
+    const id = String(inv.id || '').toUpperCase();
+    const leg = id.match(/^[A-Z]+-([A-Z0-9]{1,3})-/);
+    if (leg && leg[1]) { counts[leg[1]] = (counts[leg[1]] || 0) + 1; return; }
+    const slash = id.match(/^([A-Z0-9]+)\/\d{4}\/\d+$/);
+    if (slash && slash[1]) {
+      const basePfx = String(st?.store?.prefix || 'INV').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'INV';
+      const head = slash[1];
+      if (head !== basePfx) {
+        const m = head.match(/([CS]\d{1,2}|[A-Z]\d{1,2})$/);
+        if (m && m[1]) counts[m[1]] = (counts[m[1]] || 0) + 1;
+      }
+    }
+  });
+  return counts;
+}
+
+function countInvoicesUsingCode(code) {
+  const cc = validateCounterCode(code);
+  if (!cc) return { count: 0, sample: '' };
+  const candidateSeries = buildInvoiceSeriesPrefix({ useCounter: true, counterCode: cc });
+  let count = 0, sample = '';
+  (st?.invoices || []).forEach(inv => {
+    if (!inv || inv.deleted) return;
+    const id = String(inv.id || '').toUpperCase();
+    const matched = (validateCounterCode(inv.counterCode) === cc)
+      || id.startsWith(candidateSeries)
+      || id.includes(`-${cc}-`);
+    if (matched) {
+      count++;
+      if (!sample) sample = inv.id;
+    }
+  });
+  return { count, sample };
 }
 
 function stateOptionsHtml(selectedState) {
@@ -152,7 +265,7 @@ function safeImgSrc(src, fallbackLabel = 'ITM') {
 }
 
 function genDocId(prefix) {
-  const cCode = getLocalCounterCode();
+  const cCode = getLocalCounterCode() || 'PC';
   const ts = Date.now().toString(36).toUpperCase().slice(-5);
   const rnd = Math.random().toString(36).toUpperCase().slice(2, 4);
   return `${prefix}${cCode}-${ts}${rnd}`;
@@ -162,7 +275,7 @@ function blankInvoiceTab(id, title) {
   return {
     id, type: 'invoice', title,
     customerId: 'c0', priceListId: 'pl-std', deliveryMode: '', shipTo: '', salesperson: '',
-    billDiscPct: 0, autoRound: true, taxInclusive: false, notes: '', redeemPoints: 0, useCredits: 0,
+    billDiscPct: 0, autoRound: true, taxInclusive: false, notes: '', redeemPoints: 0, useCredits: 0, customInvNo: '',
     items: []
   };
 }
@@ -182,7 +295,7 @@ function defaultState() {
       cashier: '', cashierPin: '', cashierRole: 'Owner',
       address: '', phone: '', gstin: '', state: 'West Bengal',
       prefix: 'INV-', receiptPaper: '80mm', footer: 'Thank you for shopping with us!',
-      allowNegativeStock: false, loyaltyEarnPct: 1, invSeqMap: {},
+      allowNegativeStock: false, loyaltyEarnPct: 1, invIncludeFy: true, invStartNo: 1, allowCustomInvNo: false, invSeqMap: {},
       gstApiProvider: 'gstinapi',
       _updatedAt: 0
     },
@@ -801,12 +914,12 @@ function findStoreWithSalesperson(username, password, storeCodeOverride = '') {
 async function loginAsSalesperson() {
   const storeCodeInp = (document.getElementById('sp-login-store')?.value || '').trim() || (localStorage.getItem(LINKED_STORE_KEY) || '').trim();
   const spCounterRaw = (document.getElementById('sp-login-counter')?.value || '').trim().toUpperCase();
-  if (spCounterRaw) {
-    if (!validateCounterCode(spCounterRaw)) {
-      return toast('Counter Code must be 1–3 letters/numbers (e.g. S1, C2, C10)', 'err');
-    }
-    setLocalCounterCode(spCounterRaw);
+  if (!spCounterRaw || !validateCounterCode(spCounterRaw)) {
+    return toast('Counter Code must be 1–3 letters/numbers (e.g. S1, C2, C10)', 'err');
   }
+  setUseCounterCode(true);
+  setLocalCounterCode(spCounterRaw);
+  markCounterConfiguredOnThisPc();
   const userInp = (document.getElementById('sp-login-user')?.value || '').trim();
   const passInp = document.getElementById('sp-login-pass')?.value || '';
   const msg = document.getElementById('auth-status-msg');

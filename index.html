@@ -65,7 +65,29 @@
       <div class="fg"><label>Store GSTIN (Optional)</label><input id="su-gstin" maxlength="15" style="text-transform:uppercase" placeholder="e.g. 19AAAAA0000A1Z5"></div>
       <div class="fg"><label>Home State (CGST/SGST vs IGST) *</label><select id="su-state"></select></div>
       <div class="fg"><label>Store Phone</label><input id="su-phone" placeholder="+91-XXXXXXXXXX"></div>
-      <div class="fg"><label>Counter Code &amp; Prefix</label><div style="display:flex;gap:6px"><input id="su-counter" value="C1" maxlength="3" style="width:65px;text-transform:uppercase" title="Unique Counter ID for this PC (1-3 chars)"><input id="su-prefix" value="INV-" style="flex:1"></div></div>
+      <div class="fg">
+        <label>Invoice Prefix &amp; Start No.</label>
+        <div style="display:flex;gap:6px">
+          <input id="su-prefix" value="INV" maxlength="10" style="flex:1;text-transform:uppercase" placeholder="INV or MH" oninput="updateSetupInvPreview()">
+          <input id="su-start-no" type="number" min="1" value="1" style="width:82px" title="Starting Invoice Serial Number" oninput="updateSetupInvPreview()">
+        </div>
+      </div>
+      <div class="fg s2" style="background:var(--bg-sub);padding:10px;border:1px solid var(--border);border-radius:6px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--txt)">
+            <input id="su-use-cc" type="checkbox" onchange="updateSetupInvPreview()"> Use Counter Code on this PC (for multi-PC / Salesperson shops)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--txt)">
+            <input id="su-inc-fy" type="checkbox" checked onchange="updateSetupInvPreview()"> Include Financial Year (e.g. /2627/)
+          </label>
+        </div>
+        <div id="su-cc-wrap" style="display:none;margin-top:8px;align-items:center;gap:8px">
+          <span style="font-size:12px;color:var(--muted)">This PC Counter Code (1–3 chars):</span>
+          <input id="su-counter" value="C1" maxlength="3" style="width:72px;text-transform:uppercase" oninput="updateSetupInvPreview()">
+        </div>
+        <div id="su-inv-preview" style="margin-top:6px;font-size:12px;color:var(--blue);font-weight:600"></div>
+        <div id="su-cc-warn" style="margin-top:4px;font-size:11.5px;color:var(--amber)"></div>
+      </div>
       <div class="fg s2"><label>Store Address</label><input id="su-addr" placeholder="Shop address printed on customer receipts"></div>
       <div class="fg"><label>Opening Cash Drawer Float (₹)</label><input id="su-float" type="number" value="0" min="0"></div>
       <div class="fg"><label>Receipt Paper Size</label><select id="su-paper"><option value="80mm">80mm Thermal</option><option value="58mm">58mm Thermal</option><option value="a4">A4 GST Invoice</option></select></div>
@@ -85,6 +107,45 @@
     <p style="font-size:12px;color:var(--muted);margin-bottom:14px">Enter your Cashier PIN to unlock</p>
     <input id="pin-unlock-inp" type="password" maxlength="6" style="text-align:center;font-size:18px;letter-spacing:6px;width:100%" onkeydown="if(event.key==='Enter') unlockWithPin()">
     <button type="button" class="btn-blue" style="width:100%;justify-content:center;margin-top:12px;height:38px" onclick="unlockWithPin()">Unlock Counter</button>
+  </div>
+</div>
+
+<!-- NEW PC COUNTER SETUP OVERLAY (OWNER ONLY) -->
+<div id="counter-setup-screen" class="auth-screen hidden">
+  <div class="auth-card wide" style="max-width:500px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+      <div class="auth-logo" style="margin:0;width:40px;height:40px;font-size:11px">Retail<br>POS</div>
+      <div>
+        <h2 style="font-size:17px">Configure This PC's Billing Counter</h2>
+        <div style="font-size:12px;color:var(--muted)">Choose whether this computer shares a single shop series or uses its own counter code to prevent duplicate GST invoice numbers.</div>
+      </div>
+    </div>
+    <div id="pc-existing-codes" style="font-size:12px;color:var(--muted);background:var(--bg-sub);padding:8px 10px;border:1px solid var(--border);border-radius:6px;margin-top:10px"></div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">
+      <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--border);border-radius:6px;cursor:pointer">
+        <input type="radio" name="pc-cc-mode" id="pc-mode-single" value="single" onchange="updatePcCounterPromptUI()" style="margin-top:2px">
+        <div>
+          <b>Single Counter (No Counter Code)</b>
+          <div style="font-size:11.5px;color:var(--muted)">Best if you only bill from this one PC (e.g. INV/2627/0001).</div>
+        </div>
+      </label>
+      <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--border);border-radius:6px;cursor:pointer">
+        <input type="radio" name="pc-cc-mode" id="pc-mode-multi" value="multi" checked onchange="updatePcCounterPromptUI()" style="margin-top:2px">
+        <div style="flex:1">
+          <b>Multi-PC / Counter Code (Recommended for 2+ PCs)</b>
+          <div style="font-size:11.5px;color:var(--muted)">Assign a unique 1–3 char code for THIS PC (e.g. C1, C2, C10).</div>
+          <div id="pc-cc-input-row" style="display:flex;align-items:center;gap:8px;margin-top:8px">
+            <span style="font-size:12px">Counter Code:</span>
+            <input id="pc-cc-inp" maxlength="3" style="width:80px;text-transform:uppercase;font-weight:700" placeholder="C2" oninput="updatePcCounterPromptUI()">
+          </div>
+        </div>
+      </label>
+    </div>
+    <div id="pc-cc-preview" style="margin-top:10px;font-size:12.5px;color:var(--blue);font-weight:600"></div>
+    <div id="pc-cc-warn" style="margin-top:6px;font-size:12px;color:var(--amber);line-height:1.4"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button type="button" class="btn-blue" style="padding:8px 18px" onclick="saveNewPcCounterSetup()">Save Counter Setup &amp; Continue &rarr;</button>
+    </div>
   </div>
 </div>
 

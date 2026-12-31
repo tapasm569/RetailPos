@@ -169,7 +169,7 @@ function renderInvoiceBody(body, tab) {
         <button class="pf-btn" onclick="holdActiveCart()"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg><span>Hold <span class="k-tag">[F7]</span></span></button>
         <button class="pf-btn" onclick="openHoldModal()"><span>Recall ${st.heldCarts.length?`(${st.heldCarts.length})`:''}</span></button>
         <button class="pf-btn" onclick="openSOModal()"><span>Load SO</span></button>
-        <button class="pf-btn" onclick="openPartialReturnModal()"><span>Return</span></button>
+        ${!spMode ? `<button class="pf-btn" onclick="openPartialReturnModal()"><span>Return</span></button>` : ''}
         <button class="pf-btn" onclick="openItemModal()"><span>+ Quick Item</span></button>
         <button class="pf-btn" onclick="lockRegister()"><span>Lock PIN</span></button>
       </div>
@@ -187,6 +187,7 @@ ${!isSalespersonMode() ? `
       <div class="dock-row" style="cursor:default"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg><span>Salesperson: <b>${esc(activeSalesperson?.name || '')}</b></span></div>
       `}
 
+      ${(!spMode && st.store.allowCustomInvNo) ? `<div class="dock-row" onclick="openCustomInvNoModal()"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16l4-2 4 2 4-2 4 2V8z"/><line x1="8" y1="10" x2="16" y2="10"/></svg><span>Invoice No: <b style="color:var(--blue)">${tab.customInvNo ? esc(tab.customInvNo) + ' (Custom)' : 'Auto (' + esc(previewNextInvoiceNo()) + ')'}</b></span></div>` : ''}
       <div class="sum-area">
         <div class="sum-title">
           <span>Sales Summary</span>
@@ -291,7 +292,7 @@ function stepLineQty(idx, delta) {
   render();
 }
 function removeLine(idx) { activePosTab().items.splice(idx, 1); render(); focusScan(); }
-function clearActiveCart() { const tab = activePosTab(); tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.notes = ''; toast('Cart cleared', 'warn'); render(); focusScan(); }
+function clearActiveCart() { const tab = activePosTab(); tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.notes = ''; tab.customInvNo = ''; toast('Cart cleared', 'warn'); render(); focusScan(); }
 function clearTabCustomer() { const tab = activePosTab(); tab.customerId = 'c0'; tab.shipTo = ''; tab.redeemPoints = 0; tab.useCredits = 0; render(); }
 function toggleAutoRound(chk) { activePosTab().autoRound = chk; render(); }
 function toggleTaxInclusive(chk) { activePosTab().taxInclusive = chk; render(); }
@@ -340,6 +341,48 @@ function updatePartialDueCalc(total) {
   }
 }
 
+function resolveInvoiceNoForTab(tab) {
+  if (!isSalespersonMode() && st.store.allowCustomInvNo && tab.customInvNo) {
+    const chk = validateCustomInvoiceNo(tab.customInvNo);
+    if (!chk.ok) {
+      toast(chk.error, 'err');
+      return null;
+    }
+    return chk.value;
+  }
+  return genInvoiceNo();
+}
+
+function openCustomInvNoModal() {
+  if (isSalespersonMode()) return toast('Restricted in Salesperson mode', 'warn');
+  const tab = activePosTab();
+  const autoNext = previewNextInvoiceNo();
+  openModal('Custom Invoice Number (Optional)', `
+    <div style="font-size:12px;color:var(--muted);line-height:1.45">
+      Leave blank to use automatic GST serial: <b>${esc(autoNext)}</b>.<br>
+      GST Rule 46(b): Max 16 characters, only <code>A-Z</code>, <code>0-9</code>, <code>-</code>, <code>/</code>, and no duplicates.
+    </div>
+    <div class="fg">
+      <label>Custom Invoice Number (leave blank for Auto)</label>
+      <input id="cust-inv-no" maxlength="16" style="text-transform:uppercase" value="${esc(tab.customInvNo || '')}" placeholder="${esc(autoNext)}">
+    </div>
+  `, `<button class="btn-line" onclick="activePosTab().customInvNo='';closeModal();render()">Use Auto</button><button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveCustomInvNo()">Apply</button>`);
+}
+
+function saveCustomInvNo() {
+  const raw = (document.getElementById('cust-inv-no')?.value || '').trim().toUpperCase();
+  if (!raw) {
+    activePosTab().customInvNo = '';
+    closeModal(); render();
+    return toast('Using automatic invoice numbering', 'ok');
+  }
+  const chk = validateCustomInvoiceNo(raw);
+  if (!chk.ok) return toast(chk.error, 'err');
+  activePosTab().customInvNo = chk.value;
+  closeModal(); render();
+  toast(`Next bill will use: ${chk.value}`, 'ok');
+}
+
 function submitPartialDueSale(total) {
   const paidNow = parseFloat(document.getElementById('pd-paid')?.value);
   if (!Number.isFinite(paidNow) || paidNow < 0 || paidNow > total + 0.005) {
@@ -356,7 +399,8 @@ function submitPartialDueSale(total) {
   }
 
   const tab = activePosTab(), cust = getCust(tab.customerId), c = calcCart(tab);
-  const id = genInvoiceNo();
+  const id = resolveInvoiceNoForTab(tab);
+  if (!id) return;
   const dirtyHints = [];
 
   tab.items.forEach(l => {
@@ -385,7 +429,8 @@ function submitPartialDueSale(total) {
   payments.push({ mode: 'Due Balance', amount: dueAmt, ref: note || 'Pay Later' });
 
   st.invoices.unshift({
-    id, sessionId: openSession().id, date: todayStr(), dateISO: todayISO(),
+    id, counterCode: isUsingCounterCode() ? getLocalCounterCode() : '',
+    sessionId: openSession().id, date: todayStr(), dateISO: todayISO(),
     customerId: cust.id, customerName: cust.name, customerGstin: cust.gstin || '',
     customerState: cust.state || st.store.state,
     salesperson: tab.salesperson || st.store.cashier,
@@ -400,7 +445,7 @@ function submitPartialDueSale(total) {
   });
   dirtyHints.push(['invoices', id]);
 
-  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customerId = 'c0';
+  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customInvNo = ''; tab.customerId = 'c0';
   closeModal();
   render(dirtyHints);
   toast(`Saved ${id}: Paid ${fmt(actualPaid)}, Due ${fmt(dueAmt)}`, 'warn');
@@ -539,7 +584,8 @@ function submitSplitSale(tot) {
 
 function finalizeSale(payments, status) {
   const tab = activePosTab(), cust = getCust(tab.customerId), c = calcCart(tab);
-  const id = genInvoiceNo();
+  const id = resolveInvoiceNoForTab(tab);
+  if (!id) return;
   const dirtyHints = [];
 
   tab.items.forEach(l => {
@@ -568,7 +614,8 @@ function finalizeSale(payments, status) {
   const balanceDue = status === 'Credit' ? c.total : 0;
 
   st.invoices.unshift({
-    id, sessionId: openSession().id, date: todayStr(), dateISO: todayISO(),
+    id, counterCode: isUsingCounterCode() ? getLocalCounterCode() : '',
+    sessionId: openSession().id, date: todayStr(), dateISO: todayISO(),
     customerId: cust.id, customerName: cust.name, customerGstin: cust.gstin || '',
     customerState: cust.state || st.store.state,
     salesperson: tab.salesperson || st.store.cashier,
@@ -578,13 +625,16 @@ function finalizeSale(payments, status) {
   });
   dirtyHints.push(['invoices', id]);
 
-  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customerId = 'c0';
+  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customInvNo = ''; tab.customerId = 'c0';
   closeModal();
   render(dirtyHints);
   openReceiptModal(id);
 }
 
 function openPartialReturnModal(presetInvId = null) {
+  if (typeof isSalespersonMode === 'function' && isSalespersonMode()) {
+    return toast('Sales-only mode: only the Store Owner can process returns', 'err');
+  }
   const eligible = st.invoices.filter(i => i.status !== 'Void' && i.status !== 'Returned');
   if (!eligible.length) return toast('No eligible invoices to return', 'warn');
   const inv = presetInvId ? (eligible.find(i => i.id === presetInvId) || eligible[0]) : eligible[0];
@@ -606,6 +656,9 @@ function openPartialReturnModal(presetInvId = null) {
 }
 
 function processSalesReturn(invId) {
+  if (typeof isSalespersonMode === 'function' && isSalespersonMode()) {
+    return toast('Sales-only mode: only the Store Owner can process returns', 'err');
+  }
   const inv = st.invoices.find(i => i.id === invId);
   if (!inv) return;
   const s = inv.summary || {};

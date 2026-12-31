@@ -244,7 +244,13 @@ window.fbBridge = {
             type: 'delete',
             colName,
             id: String(recId),
-            promise: deleteDoc(doc(db, "stores", uid, colName, cloudDocId(recId)))
+            promise: setDoc(doc(db, "stores", uid, colName, cloudDocId(recId)), {
+              id: String(recId),
+              deleted: true,
+              _deletedAt: Date.now(),
+              _updatedAt: Date.now(),
+              _clientId: clientId
+            }, { merge: true })
           });
         }
       });
@@ -323,7 +329,11 @@ window.subscribeStoreForUid = function(uid, staffMode = true) {
       if (st.store.setupDone || staffMode) {
         document.getElementById('setup-screen').classList.add('hidden');
         render();
+        if (!staffMode && typeof openNewPcCounterPrompt === 'function' && !isCounterConfiguredOnThisPc()) {
+          openNewPcCounterPrompt();
+        }
       }
+      if (typeof updatePcCounterPromptUI === 'function') updatePcCounterPromptUI();
     }
     isApplyingRemote = false;
   }, staffMode);
@@ -360,11 +370,21 @@ function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
 
   let changed = false;
   const localArr = st[colName] || [];
-  const remoteIds = new Set();
 
   remoteDocs.forEach(rDoc => {
     if (!rDoc || !rDoc.id) return;
-    remoteIds.add(String(rDoc.id));
+    if (rDoc.deleted === true) {
+      const delIdx = localArr.findIndex(x => x.id === rDoc.id);
+      if (delIdx !== -1) {
+        const localTs = localArr[delIdx]._updatedAt || 0;
+        const remoteTs = rDoc._deletedAt || rDoc._updatedAt || 0;
+        if (remoteTs >= localTs) {
+          localArr.splice(delIdx, 1);
+          changed = true;
+        }
+      }
+      return;
+    }
     if (rDoc._clientId === CLIENT_ID) return;
     if (Array.isArray(deletedRecords) && deletedRecords.some(d => d.colName === colName && d.id === String(rDoc.id))) return;
     const idx = localArr.findIndex(x => x.id === rDoc.id);
@@ -389,20 +409,6 @@ function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
       }
     }
   });
-
-  // Remove local records that were deleted on another PC (only on live server snapshots, never touching offline-dirty or unsynced records)
-  if (meta && meta.fromCache === false) {
-    for (let i = localArr.length - 1; i >= 0; i--) {
-      const loc = localArr[i];
-      if (!loc || !loc.id) continue;
-      if (colName === 'customers' && loc.id === 'c0') continue;
-      if (remoteIds.has(String(loc.id))) continue;
-      if (typeof dirtyRecords !== 'undefined' && dirtyRecords.has(`${colName}:${loc.id}`)) continue;
-      if (!loc._clientId) continue;
-      localArr.splice(i, 1);
-      changed = true;
-    }
-  }
 
   st[colName] = localArr;
   return changed;
@@ -429,7 +435,11 @@ window.hydrateUserSession = function(userObj, verified = false) {
   } else {
     document.getElementById('setup-screen').classList.add('hidden');
     render();
-    focusScan();
+    if (!IS_SALESPERSON_APP && typeof openNewPcCounterPrompt === 'function' && !isCounterConfiguredOnThisPc()) {
+      openNewPcCounterPrompt();
+    } else {
+      focusScan();
+    }
   }
 
   if (verified && !String(userObj.uid).startsWith('google_')) {

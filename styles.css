@@ -350,6 +350,9 @@ body.sp-mode [onclick*="openHoldModal("],
 body.sp-mode [onclick*="openPriceListPicker("],
 body.sp-mode [onclick*="openBillDiscModal("],
 body.sp-mode [onclick*="openZohoMigrationModal("],
-body.sp-mode [onclick*="checkForAppUpdates("] {
+body.sp-mode [onclick*="checkForAppUpdates("],
+body.sp-mode [onclick*="openPartialReturnModal("],
+body.sp-mode [onclick*="voidInvoice("],
+body.sp-mode [onclick*="openCustomInvNoModal("] {
   display: none !important;
 }

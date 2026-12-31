@@ -5,10 +5,40 @@ function openFirstTimeSetup() {
   document.getElementById('su-gstin').value = st.store.gstin || '';
   document.getElementById('su-state').innerHTML = stateOptionsHtml(st.store.state || 'West Bengal');
   document.getElementById('su-phone').value = st.store.phone || '';
-  document.getElementById('su-counter').value = getLocalCounterCode();
-  document.getElementById('su-prefix').value = st.store.prefix || 'INV-';
+  document.getElementById('su-prefix').value = (st.store.prefix || 'INV').replace(/-+$/, '');
+  document.getElementById('su-start-no').value = st.store.invStartNo || 1;
+  document.getElementById('su-inc-fy').checked = st.store.invIncludeFy !== false;
+  document.getElementById('su-use-cc').checked = isUsingCounterCode();
+  document.getElementById('su-counter').value = getLocalCounterCode() || 'C1';
   document.getElementById('su-addr').value = st.store.address || '';
   document.getElementById('su-paper').value = st.store.receiptPaper || '80mm';
+  updateSetupInvPreview();
+}
+
+function updateSetupInvPreview() {
+  const useCc = Boolean(document.getElementById('su-use-cc')?.checked);
+  const ccWrap = document.getElementById('su-cc-wrap');
+  if (ccWrap) ccWrap.style.display = useCc ? 'flex' : 'none';
+  const cc = (document.getElementById('su-counter')?.value || '').trim().toUpperCase();
+  const pfx = (document.getElementById('su-prefix')?.value || 'INV').trim().toUpperCase();
+  const startNo = Math.max(1, parseInt(document.getElementById('su-start-no')?.value, 10) || 1);
+  const incFy = Boolean(document.getElementById('su-inc-fy')?.checked);
+  const prevEl = document.getElementById('su-inv-preview');
+  const warnEl = document.getElementById('su-cc-warn');
+  if (prevEl) {
+    const sample = previewNextInvoiceNo({ useCounter: useCc, counterCode: cc || 'C1', prefix: pfx, startNo, includeFy: incFy });
+    prevEl.textContent = `Sample GST Invoice No: ${sample} (${sample.length}/16 chars)`;
+  }
+  if (warnEl) {
+    if (useCc && cc && !validateCounterCode(cc)) {
+      warnEl.textContent = 'Counter code must be 1–3 letters/numbers (e.g. C1, C2, C10).';
+    } else if (useCc && cc) {
+      const used = countInvoicesUsingCode(cc);
+      warnEl.textContent = used.count > 0 ? `Warning: ${used.count} existing bill(s) already use "${cc}" (e.g. ${used.sample}).` : '';
+    } else {
+      warnEl.textContent = '';
+    }
+  }
 }
 
 function completeStoreSetup() {
@@ -18,16 +48,26 @@ function completeStoreSetup() {
   if (!name) return toast('Please enter your Store Name', 'err');
   if (!cashier) return toast('Please enter Cashier / Owner Name', 'err');
 
+  const useCc = Boolean(document.getElementById('su-use-cc')?.checked);
+  if (useCc) {
+    const ccSetup = validateCounterCode(document.getElementById('su-counter').value);
+    if (!ccSetup) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
+    setUseCounterCode(true);
+    setLocalCounterCode(ccSetup);
+  } else {
+    setUseCounterCode(false);
+  }
+  markCounterConfiguredOnThisPc();
+
   st.store.setupDone = true;
   st.store.name = name;
   st.store.cashier = cashier;
   st.store.gstin = document.getElementById('su-gstin').value.trim().toUpperCase();
   st.store.state = state;
   st.store.phone = document.getElementById('su-phone').value.trim();
-  const ccSetup = validateCounterCode(document.getElementById('su-counter').value);
-  if (!ccSetup) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
-  setLocalCounterCode(ccSetup);
-  st.store.prefix = document.getElementById('su-prefix').value.trim() || 'INV-';
+  st.store.prefix = (document.getElementById('su-prefix').value.trim().toUpperCase().replace(/[^A-Z0-9/-]/g, '') || 'INV');
+  st.store.invIncludeFy = Boolean(document.getElementById('su-inc-fy')?.checked);
+  st.store.invStartNo = Math.max(1, parseInt(document.getElementById('su-start-no')?.value, 10) || 1);
   st.store.address = document.getElementById('su-addr').value.trim();
   st.store.receiptPaper = document.getElementById('su-paper').value;
 
@@ -49,6 +89,109 @@ function completeStoreSetup() {
   render(hints);
   focusScan();
   toast('Store setup complete!', 'ok');
+}
+
+function openNewPcCounterPrompt() {
+  if (isSalespersonMode() || isCounterConfiguredOnThisPc()) return;
+  const el = document.getElementById('counter-setup-screen');
+  if (!el) return;
+  const usedMap = detectUsedCounterCodes();
+  const usedKeys = Object.keys(usedMap);
+  const existingLocal = getLocalCounterCode();
+  const hasMulti = usedKeys.length > 0 || (st.salespersons || []).some(s => s.active !== false);
+
+  const singleRadio = document.getElementById('pc-mode-single');
+  const multiRadio = document.getElementById('pc-mode-multi');
+  const inp = document.getElementById('pc-cc-inp');
+
+  if (singleRadio && multiRadio) {
+    multiRadio.checked = hasMulti;
+    singleRadio.checked = !hasMulti;
+  }
+  if (inp) {
+    if (existingLocal) {
+      inp.value = existingLocal;
+    } else {
+      let n = 1;
+      while (usedMap[`C${n}`]) n++;
+      inp.value = `C${n}`;
+    }
+  }
+  el.classList.remove('hidden');
+  updatePcCounterPromptUI();
+}
+
+function updatePcCounterPromptUI() {
+  const el = document.getElementById('counter-setup-screen');
+  if (!el || el.classList.contains('hidden')) return;
+  const usedMap = detectUsedCounterCodes();
+  const usedList = Object.entries(usedMap).map(([k, v]) => `<b>${esc(k)}</b> (${v} bill${v === 1 ? '' : 's'})`);
+  const infoEl = document.getElementById('pc-existing-codes');
+  if (infoEl) {
+    infoEl.innerHTML = usedList.length
+      ? `Existing counter codes detected in store bills: ${usedList.join(', ')}`
+      : 'No counter-coded bills detected yet. Single-PC shops can leave Counter Code OFF.';
+  }
+
+  const isMulti = Boolean(document.getElementById('pc-mode-multi')?.checked);
+  const row = document.getElementById('pc-cc-input-row');
+  if (row) row.style.display = isMulti ? 'flex' : 'none';
+
+  const cc = (document.getElementById('pc-cc-inp')?.value || '').trim().toUpperCase();
+  const prevEl = document.getElementById('pc-cc-preview');
+  const warnEl = document.getElementById('pc-cc-warn');
+
+  if (prevEl) {
+    const sample = previewNextInvoiceNo({ useCounter: isMulti, counterCode: cc || 'C1' });
+    prevEl.textContent = `Next GST Invoice on This PC: ${sample} (${sample.length}/16 chars)`;
+  }
+
+  if (warnEl) {
+    const activeStaff = (st.salespersons || []).filter(s => s.active !== false).length;
+    if (isMulti) {
+      if (!cc) {
+        warnEl.style.color = 'var(--red)';
+        warnEl.textContent = 'Enter a unique 1–3 character counter code for this PC (e.g. C1, C2, C10).';
+      } else if (!validateCounterCode(cc)) {
+        warnEl.style.color = 'var(--red)';
+        warnEl.textContent = 'Only 1–3 letters/numbers allowed (A–Z, 0–9).';
+      } else {
+        const used = countInvoicesUsingCode(cc);
+        if (used.count > 0) {
+          warnEl.style.color = 'var(--amber)';
+          warnEl.textContent = `Warning: ${used.count} existing invoice(s) already use "${cc}" (e.g. ${used.sample}). Only keep "${cc}" if this is that same PC; on a second PC, pick a new code like C2.`;
+        } else {
+          warnEl.style.color = 'var(--green)';
+          warnEl.textContent = `"${cc}" is unused — safe for this PC.`;
+        }
+      }
+    } else {
+      if (activeStaff > 0 || Object.keys(usedMap).length > 1) {
+        warnEl.style.color = 'var(--amber)';
+        warnEl.textContent = 'Warning: Active salesperson logins or multi-counter bills exist. Only choose "No Counter Code" if no other PC uses the blank series.';
+      } else {
+        warnEl.style.color = 'var(--green)';
+        warnEl.textContent = 'Clean single-series GST numbering (no counter code).';
+      }
+    }
+  }
+}
+
+function saveNewPcCounterSetup() {
+  const isMulti = Boolean(document.getElementById('pc-mode-multi')?.checked);
+  if (isMulti) {
+    const cc = validateCounterCode(document.getElementById('pc-cc-inp')?.value);
+    if (!cc) return toast('Enter a valid 1–3 char Counter Code (e.g. C1, C2, C10)', 'err');
+    setUseCounterCode(true);
+    setLocalCounterCode(cc);
+  } else {
+    setUseCounterCode(false);
+  }
+  markCounterConfiguredOnThisPc();
+  document.getElementById('counter-setup-screen')?.classList.add('hidden');
+  render();
+  focusScan();
+  toast(isMulti ? `Counter code "${getLocalCounterCode()}" saved for this PC` : 'Single-counter numbering saved for this PC', 'ok');
 }
 
 function renderOfficeShell(root) {
@@ -923,7 +1066,34 @@ function renderSettingsPage(main) {
         <div class="fg"><label>Store GSTIN</label><input id="s-g" value="${esc(s.gstin)}" maxlength="15" style="text-transform:uppercase"></div>
         <div class="fg"><label>Home State (CGST/SGST vs IGST)</label><select id="s-s">${stateOptionsHtml(s.state)}</select></div>
         <div class="fg"><label>Phone</label><input id="s-p" value="${esc(s.phone)}"></div>
-        <div class="fg"><label>Counter Code (This PC Only, 1–3 chars) &amp; Prefix</label><div style="display:flex;gap:6px"><input id="s-cc" value="${esc(getLocalCounterCode())}" maxlength="3" style="width:65px;text-transform:uppercase"><input id="s-pr" value="${esc(s.prefix)}" style="flex:1"></div></div>
+        <div class="fg">
+          <label>Invoice Prefix &amp; Starting Serial No.</label>
+          <div style="display:flex;gap:6px">
+            <input id="s-pr" value="${esc(s.prefix || 'INV')}" maxlength="10" style="flex:1;text-transform:uppercase" oninput="updateSettingsInvPreview()">
+            <input id="s-start-no" type="number" min="1" value="${Number(s.invStartNo || 1)}" style="width:85px" title="Starting serial number" oninput="updateSettingsInvPreview()">
+          </div>
+        </div>
+        <div class="fg s2" style="background:var(--bg-sub);padding:10px 12px;border:1px solid var(--border);border-radius:6px">
+          <div style="font-weight:600;margin-bottom:6px;font-size:12.5px">GST Invoice Numbering &amp; Counter Code (This PC Only)</div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--txt)">
+              <input id="s-use-cc" type="checkbox" ${isUsingCounterCode()?'checked':''} onchange="updateSettingsInvPreview()"> Use Counter Code on this PC
+            </label>
+            <span id="s-cc-wrap" style="display:${isUsingCounterCode()?'inline-flex':'none'};align-items:center;gap:6px">
+              Code (1–3 chars): <input id="s-cc" value="${esc(getLocalCounterCode() || 'C1')}" maxlength="3" style="width:65px;text-transform:uppercase" oninput="updateSettingsInvPreview()">
+            </span>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--txt)">
+              <input id="s-inc-fy" type="checkbox" ${s.invIncludeFy!==false?'checked':''} onchange="updateSettingsInvPreview()"> Include FY (/2627/)
+            </label>
+          </div>
+          <div style="margin-top:8px">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--txt)">
+              <input id="s-allow-custom" type="checkbox" ${s.allowCustomInvNo?'checked':''}> Allow editing custom invoice number per bill (Owner only, GST-validated)
+            </label>
+          </div>
+          <div id="s-inv-preview" style="margin-top:6px;font-size:12px;color:var(--blue);font-weight:600">Next GST Invoice: ${esc(previewNextInvoiceNo())}</div>
+          <div id="s-cc-warn" style="margin-top:3px;font-size:11.5px;color:var(--amber)"></div>
+        </div>
         <div class="fg"><label>Receipt Paper Layout</label><select id="s-pp"><option value="80mm" ${s.receiptPaper==='80mm'?'selected':''}>80mm Thermal</option><option value="58mm" ${s.receiptPaper==='58mm'?'selected':''}>58mm Thermal</option><option value="a4" ${s.receiptPaper==='a4'?'selected':''}>A4 Tax Invoice</option></select></div>
         <div class="fg"><label>Cashier Lock PIN (4-6 digits, optional)</label><input id="s-pin" type="password" maxlength="6" value="${esc(s.cashierPin||'')}"></div>
         <div class="fg"><label>Loyalty Earn % (1 pt = ₹1)</label><input id="s-loy" type="number" min="0" max="50" step="0.5" value="${s.loyaltyEarnPct||0}"></div>
@@ -936,17 +1106,56 @@ function renderSettingsPage(main) {
     </div>`;
 }
 
+function updateSettingsInvPreview() {
+  const useCc = Boolean(document.getElementById('s-use-cc')?.checked);
+  const ccWrap = document.getElementById('s-cc-wrap');
+  if (ccWrap) ccWrap.style.display = useCc ? 'inline-flex' : 'none';
+  const cc = (document.getElementById('s-cc')?.value || '').trim().toUpperCase();
+  const pfx = (document.getElementById('s-pr')?.value || 'INV').trim().toUpperCase();
+  const startNo = Math.max(1, parseInt(document.getElementById('s-start-no')?.value, 10) || 1);
+  const incFy = Boolean(document.getElementById('s-inc-fy')?.checked);
+  const prevEl = document.getElementById('s-inv-preview');
+  const warnEl = document.getElementById('s-cc-warn');
+  if (prevEl) {
+    const sample = previewNextInvoiceNo({ useCounter: useCc, counterCode: cc || 'C1', prefix: pfx, startNo, includeFy: incFy });
+    prevEl.textContent = `Next GST Invoice: ${sample} (${sample.length}/16 chars)`;
+  }
+  if (warnEl) {
+    if (useCc && !validateCounterCode(cc)) {
+      warnEl.textContent = 'Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10).';
+    } else if (useCc && cc !== getLocalCounterCode()) {
+      const used = countInvoicesUsingCode(cc);
+      warnEl.textContent = used.count > 0 ? `Warning: ${used.count} existing bill(s) already use "${cc}" (e.g. ${used.sample}).` : '';
+    } else if (!useCc && (st.salespersons || []).some(x => x.active !== false)) {
+      warnEl.textContent = 'Note: Active salesperson PCs still use their own counter codes.';
+    } else {
+      warnEl.textContent = '';
+    }
+  }
+}
+
 function saveSettings() {
   const s = st.store;
+  const useCc = Boolean(document.getElementById('s-use-cc')?.checked);
+  if (useCc) {
+    const ccSave = validateCounterCode(document.getElementById('s-cc').value);
+    if (!ccSave) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
+    setUseCounterCode(true);
+    setLocalCounterCode(ccSave);
+  } else {
+    setUseCounterCode(false);
+  }
+  markCounterConfiguredOnThisPc();
+
   s.name = document.getElementById('s-n').value.trim() || s.name;
   s.cashier = document.getElementById('s-c').value.trim() || s.cashier;
   s.gstin = document.getElementById('s-g').value.trim().toUpperCase();
   s.state = document.getElementById('s-s').value;
   s.phone = document.getElementById('s-p').value.trim();
-  const ccSave = validateCounterCode(document.getElementById('s-cc').value);
-  if (!ccSave) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
-  setLocalCounterCode(ccSave);
-  s.prefix = document.getElementById('s-pr').value.trim() || 'INV-';
+  s.prefix = (document.getElementById('s-pr').value.trim().toUpperCase().replace(/[^A-Z0-9/-]/g, '') || 'INV');
+  s.invIncludeFy = Boolean(document.getElementById('s-inc-fy')?.checked);
+  s.invStartNo = Math.max(1, parseInt(document.getElementById('s-start-no')?.value, 10) || 1);
+  s.allowCustomInvNo = Boolean(document.getElementById('s-allow-custom')?.checked);
   s.receiptPaper = document.getElementById('s-pp').value;
   s.cashierPin = document.getElementById('s-pin').value.trim();
   s.loyaltyEarnPct = Math.max(0, parseFloat(document.getElementById('s-loy').value) || 0);
