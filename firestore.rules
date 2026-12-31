@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isOwner(storeUid) {
+      return isSignedIn() && request.auth.uid == storeUid;
+    }
+    function isActiveStaff(storeUid) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/stores/$(storeUid)/staff/$(request.auth.uid))
+        && get(/databases/$(database)/documents/stores/$(storeUid)/staff/$(request.auth.uid)).data.active != false;
+    }
+
+    match /stores/{storeUid} {
+      // Settings & staff management: Owner writes; active staff can read settings & own staff record
+      match /meta/settings {
+        allow read: if isOwner(storeUid) || isActiveStaff(storeUid);
+        allow write: if isOwner(storeUid);
+      }
+      match /staff/{staffUid} {
+        allow read: if isOwner(storeUid) || (isSignedIn() && request.auth.uid == staffUid);
+        allow write: if isOwner(storeUid);
+      }
+
+      // Items: Owner full control; active staff can read & update ONLY stock/timestamps (never delete)
+      match /items/{itemId} {
+        allow read: if isOwner(storeUid) || isActiveStaff(storeUid);
+        allow create, delete: if isOwner(storeUid);
+        allow update: if isOwner(storeUid)
+          || (isActiveStaff(storeUid)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', '_updatedAt', '_clientId']));
+      }
+
+      // Invoices: Owner full control; active staff can create new non-void bills (cannot void or delete)
+      match /invoices/{invId} {
+        allow read: if isOwner(storeUid) || isActiveStaff(storeUid);
+        allow create: if isOwner(storeUid)
+          || (isActiveStaff(storeUid) && request.resource.data.status != 'Void');
+        allow update, delete: if isOwner(storeUid);
+      }
+
+      // Customers: Owner full control; active staff can read/create/update (cannot delete)
+      match /customers/{custId} {
+        allow read, create, update: if isOwner(storeUid) || isActiveStaff(storeUid);
+        allow delete: if isOwner(storeUid);
+      }
+
+      // All other back-office & GST collections: Owner only
+      match /{colName}/{docId} {
+        allow read, write: if isOwner(storeUid)
+          && !(colName in ['meta', 'staff', 'items', 'invoices', 'customers']);
+      }
+    }
+  }
+}

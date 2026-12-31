@@ -38,6 +38,13 @@ function buildCsvText(headers, rows) {
   return [headers, ...rows].map(r => r.map(csvEscapeCell).join(',')).join('\r\n');
 }
 
+function isValidGstinForReport(g) {
+  const s = String(g || '').trim().toUpperCase();
+  if (!s) return false;
+  if (typeof validateGstinChecksum === 'function') return validateGstinChecksum(s);
+  return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(s);
+}
+
 function computeGstCaData() {
   const from = st.reportDateFrom || '';
   const to = st.reportDateTo || '';
@@ -75,7 +82,7 @@ function computeGstCaData() {
   const salesRows = periodInvs.map(inv => {
     const s = inv.summary || {};
     const gstin = String(inv.customerGstin || '').trim().toUpperCase();
-    const isB2B = gstin.length >= 15;
+    const isB2B = isValidGstinForReport(gstin);
     const isVoid = inv.status === 'Void';
     const taxable = isVoid ? 0 : Number(s.subTotal || 0);
     const cgst = isVoid ? 0 : Number(s.cgst || 0);
@@ -139,7 +146,7 @@ function computeGstCaData() {
   const retRows = periodReturns.map(r => {
     const orig = (st.invoices || []).find(i => i.id === r.invId);
     const gstin = String(r.customerGstin || orig?.customerGstin || '').trim().toUpperCase();
-    const cnType = gstin.length >= 15 ? 'CDNR (B2B)' : 'B2CS Adj';
+    const cnType = isValidGstinForReport(gstin) ? 'CDNR (B2B)' : 'B2CS Adj';
     const sp = calcReturnTaxSplit(r);
 
     retTaxableSum += sp.taxable;
@@ -242,10 +249,18 @@ function computeGstCaData() {
   const hsnRows = Object.values(hsnMap)
     .filter(h => Math.abs(h.qty) > 0.0001 || Math.abs(h.total) > 0.005)
     .sort((a, b) => a.hsn.localeCompare(b.hsn))
-    .map(h => [
-      h.hsn, h.desc, h.unit, h.taxRate.toFixed(1), h.qty.toFixed(2),
-      h.taxable.toFixed(2), h.cgst.toFixed(2), h.sgst.toFixed(2), h.igst.toFixed(2), h.total.toFixed(2)
-    ]);
+    .map(h => {
+      const taxableOut = +h.taxable.toFixed(2);
+      const igstOut = +h.igst.toFixed(2);
+      const totalTaxOut = +(h.cgst + h.sgst + h.igst).toFixed(2);
+      const cgstOut = Math.abs(igstOut) > 0.001 ? 0 : +(totalTaxOut / 2).toFixed(2);
+      const sgstOut = Math.abs(igstOut) > 0.001 ? 0 : +(totalTaxOut - cgstOut).toFixed(2);
+      const totalOut = +(taxableOut + cgstOut + sgstOut + igstOut).toFixed(2);
+      return [
+        h.hsn, h.desc, h.unit, h.taxRate.toFixed(1), h.qty.toFixed(2),
+        taxableOut.toFixed(2), cgstOut.toFixed(2), sgstOut.toFixed(2), igstOut.toFixed(2), totalOut.toFixed(2)
+      ];
+    });
 
   // 4. Document Summary (GSTR-1 Table 13)
   const invIdsChrono = [...periodInvs].reverse().map(i => i.id);
@@ -313,6 +328,25 @@ function computeGstCaData() {
   const inTotalGst = +(inCgst + inSgst + inIgst).toFixed(2);
   const netGstPayable = +(outTotalGst - inTotalGst).toFixed(2);
 
+  // 6. Invalid GSTIN Exception Report (for CA review before filing)
+  const excHeaders = ['Source', 'Record ID', 'Party Name', 'Entered GSTIN', 'Issue'];
+  const excRows = [];
+  const seenExc = new Set();
+  const pushExc = (src, id, name, g) => {
+    const clean = String(g || '').trim().toUpperCase();
+    if (!clean || isValidGstinForReport(clean)) return;
+    const k = `${src}|${id}|${clean}`;
+    if (seenExc.has(k)) return;
+    seenExc.add(k);
+    const reason = clean.length !== 15
+      ? `Wrong length (${clean.length} chars, must be 15)`
+      : 'Failed GSTIN format or check-digit validation (classified as B2C)';
+    excRows.push([src, id, name || '-', clean, reason]);
+  };
+  periodInvs.forEach(i => pushExc('Invoice', i.id, i.customerName, i.customerGstin));
+  (st.customers || []).forEach(c => { if (c.id !== 'c0') pushExc('Customer', c.id, c.name, c.gstin); });
+  (st.vendors || []).forEach(v => pushExc('Vendor', v.id, v.name, v.gstin));
+
   return {
     periodLabel: st.gstMonth || ((from || to) ? `${from || 'start'}_to_${to || 'end'}` : `all_${todayISO()}`),
     summary: {
@@ -334,16 +368,18 @@ function computeGstCaData() {
       inIgst: +inIgst.toFixed(2),
       inTotalGst,
       inTotal: +inTotal.toFixed(2),
-      netGstPayable
+      netGstPayable,
+      invalidGstinCount: excRows.length
     },
     files: [
       { name: '1-GSTR1-Sales-Register.csv', content: buildCsvText(salesHeaders, salesRows) },
       { name: '2-GSTR1-HSN-Summary.csv', content: buildCsvText(hsnHeaders, hsnRows) },
       { name: '3-Returns-Credit-Notes.csv', content: buildCsvText(retHeaders, retRows) },
       { name: '4-Document-Summary.csv', content: buildCsvText(docHeaders, docRows) },
-      { name: '5-Purchase-ITC-Register.csv', content: buildCsvText(purHeaders, purRows) }
+      { name: '5-Purchase-ITC-Register.csv', content: buildCsvText(purHeaders, purRows) },
+      { name: '6-Invalid-GSTIN-Exceptions.csv', content: buildCsvText(excHeaders, excRows) }
     ],
-    tables: { salesHeaders, salesRows, hsnHeaders, hsnRows, retHeaders, retRows, docHeaders, docRows, purHeaders, purRows }
+    tables: { salesHeaders, salesRows, hsnHeaders, hsnRows, retHeaders, retRows, docHeaders, docRows, purHeaders, purRows, excHeaders, excRows }
   };
 }
 
@@ -405,7 +441,8 @@ function renderGstCaReportPage(main) {
     hsn: { title: 'GSTR-1 HSN-Wise Summary', headers: data.tables.hsnHeaders, rows: data.tables.hsnRows, idx: 1 },
     returns: { title: 'Sales Returns & Credit Notes', headers: data.tables.retHeaders, rows: data.tables.retRows, idx: 2 },
     docs: { title: 'Document Summary (Issued & Void)', headers: data.tables.docHeaders, rows: data.tables.docRows, idx: 3 },
-    purchases: { title: 'Purchase Register (ITC / GSTR-2B)', headers: data.tables.purHeaders, rows: data.tables.purRows, idx: 4 }
+    purchases: { title: 'Purchase Register (ITC / GSTR-2B)', headers: data.tables.purHeaders, rows: data.tables.purRows, idx: 4 },
+    exceptions: { title: 'Invalid GSTIN Exceptions', headers: data.tables.excHeaders, rows: data.tables.excRows, idx: 5 }
   };
   const curTab = tabMap[activeTab] || tabMap.sales;
 
@@ -462,6 +499,7 @@ function renderGstCaReportPage(main) {
           <button type="button" class="${activeTab==='returns'?'btn-blue':'btn-line'}" style="padding:5px 10px;font-size:12px" onclick="st.gstCaTab='returns';render()">3. Returns (${data.tables.retRows.length})</button>
           <button type="button" class="${activeTab==='docs'?'btn-blue':'btn-line'}" style="padding:5px 10px;font-size:12px" onclick="st.gstCaTab='docs';render()">4. Doc Summary</button>
           <button type="button" class="${activeTab==='purchases'?'btn-blue':'btn-line'}" style="padding:5px 10px;font-size:12px" onclick="st.gstCaTab='purchases';render()">5. Purchases ITC (${data.tables.purRows.length})</button>
+          <button type="button" class="${activeTab==='exceptions'?'btn-blue':(sm.invalidGstinCount>0?'btn-red':'btn-line')}" style="padding:5px 10px;font-size:12px" onclick="st.gstCaTab='exceptions';render()">6. Exceptions (${sm.invalidGstinCount})</button>
         </div>
         <button type="button" class="btn-line" style="padding:5px 10px;font-size:12px" onclick="exportSingleGstSheet(${curTab.idx})">Download This CSV</button>
       </div>

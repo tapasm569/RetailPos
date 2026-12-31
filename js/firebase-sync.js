@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, increment
+  doc, getDoc, setDoc, updateDoc, deleteDoc, collection, onSnapshot, increment, runTransaction
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
 const app = initializeApp(firebaseConfig);
@@ -217,11 +217,36 @@ window.fbBridge = {
           rec._clientId = clientId;
           const cleanRec = JSON.parse(JSON.stringify(rec));
           if (typeof cleanRec.img === 'string' && cleanRec.img.length > 250000) delete cleanRec.img;
-          tasks.push({
-            type: 'dirty',
-            key,
-            promise: setDoc(doc(db, "stores", uid, colName, cloudDocId(rec.id)), cleanRec, { merge: true })
-          });
+          const docRef = doc(db, "stores", uid, colName, cloudDocId(rec.id));
+          let writePromise;
+          if (colName === 'items') {
+            // Bug 3: Never overwrite existing cloud stock during ordinary item metadata syncs
+            writePromise = runTransaction(db, async (tx) => {
+              const snap = await tx.get(docRef);
+              if (snap.exists()) {
+                const metaOnly = Object.assign({}, cleanRec);
+                delete metaOnly.stock;
+                tx.set(docRef, metaOnly, { merge: true });
+              } else {
+                tx.set(docRef, cleanRec, { merge: true });
+              }
+            });
+          } else if (colName === 'invoices') {
+            // Bug 2: Prevent silent overwrite if two PCs generated the same invoice number
+            writePromise = runTransaction(db, async (tx) => {
+              const snap = await tx.get(docRef);
+              if (snap.exists()) {
+                const remote = snap.data() || {};
+                if (remote.billUid && cleanRec.billUid && remote.billUid !== cleanRec.billUid) {
+                  throw new Error('DUPLICATE_INVOICE_COLLISION:' + rec.id);
+                }
+              }
+              tx.set(docRef, cleanRec, { merge: true });
+            });
+          } else {
+            writePromise = setDoc(docRef, cleanRec, { merge: true });
+          }
+          tasks.push({ type: 'dirty', key, promise: writePromise });
         }
       });
     });
@@ -264,7 +289,23 @@ window.fbBridge = {
           if (t.type === 'dirty') succeededDirty.push(t.key);
           else succeededDeletes.push({ colName: t.colName, id: t.id });
         } else {
-          console.warn(`Sync failed (${t.type} ${t.key || (t.colName + '/' + t.id)}):`, res.reason?.message || res.reason);
+          const msg = String(res.reason?.message || res.reason || '');
+          console.warn(`Sync failed (${t.type} ${t.key || (t.colName + '/' + t.id)}):`, msg);
+          if (msg.startsWith('DUPLICATE_INVOICE_COLLISION:')) {
+            const dupId = msg.slice('DUPLICATE_INVOICE_COLLISION:'.length);
+            if (typeof st !== 'undefined' && Array.isArray(st.conflicts) && !st.conflicts.some(c => c.recordId === dupId && c.collection === 'invoices')) {
+              st.conflicts.unshift({
+                id: typeof genDocId === 'function' ? genDocId('CNF-') : ('CNF-' + Date.now()),
+                time: new Date().toLocaleTimeString(),
+                collection: 'invoices',
+                recordId: dupId,
+                detail: 'Duplicate invoice number collision blocked — another PC already uploaded this bill number. Change Counter Code on this PC.'
+              });
+            }
+            if (typeof toast === 'function') {
+              toast(`BLOCKED: Invoice ${dupId} already exists from another PC! Check Sync Conflicts & change Counter Code.`, 'err');
+            }
+          }
           if (t.type === 'dirty') failedDirty.push(t.key);
           else failedDeletes.push({ colName: t.colName, id: t.id });
         }
@@ -404,7 +445,11 @@ function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
             detail: 'Concurrent update merged from another counter'
           });
         }
-        localArr[idx] = rDoc;
+        const mergedDoc = Object.assign({}, rDoc);
+        if (colName === 'items' && typeof pendingStockDeltas !== 'undefined' && pendingStockDeltas[rDoc.id]) {
+          mergedDoc.stock = +(Number(rDoc.stock || 0) + Number(pendingStockDeltas[rDoc.id])).toFixed(2);
+        }
+        localArr[idx] = mergedDoc;
         changed = true;
       }
     }

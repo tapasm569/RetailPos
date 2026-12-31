@@ -1,12 +1,13 @@
 {
   "name": "retailpos",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Zoho POS Style Windows Billing & Inventory Software",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win --publish never",
-    "build:win:salesperson": "node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.salespersonOnly=true;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')\" && electron-builder --win --config electron-builder.salesperson.json --publish never && node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.salespersonOnly=false;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')\""
+    "build:win:salesperson": "node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.salespersonOnly=true;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')\" && electron-builder --win --config electron-builder.salesperson.json --publish never && node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.salespersonOnly=false;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')\"",
+    "test": "node --test tests/pos.test.js"
   },
   "devDependencies": {
     "electron": "^45.5.0",

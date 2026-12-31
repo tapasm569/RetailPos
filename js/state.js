@@ -469,9 +469,18 @@ function safeWriteLocal(uid, stateObj) {
       }
     } catch (_) {}
     if (window.posAPI?.saveBackup) {
-      window.posAPI.saveBackup(serialized).catch(() => {});
+      window.posAPI.saveBackup(serialized).then(res => {
+        if (res && res.ok) {
+          toast('Local storage full! Verified emergency disk backup saved — export & archive old data.', 'warn');
+        } else {
+          toast('CRITICAL: Local storage full AND disk backup failed! Export Backup JSON immediately.', 'err');
+        }
+      }).catch(() => {
+        toast('CRITICAL: Local storage full AND disk backup failed! Export Backup JSON immediately.', 'err');
+      });
+    } else {
+      toast('CRITICAL: Local storage is full! Export Backup JSON immediately.', 'err');
     }
-    toast('CRITICAL: Local storage is full! Emergency disk backup saved — export & archive old data immediately.', 'err');
     return false;
   }
 }
@@ -822,34 +831,112 @@ function openRestoreBackupModal() {
   `, `<button type="button" class="btn-line" onclick="closeModal()">Cancel</button><button type="button" class="btn-blue" onclick="processRestoreBackup()">Restore Backup</button>`);
 }
 
+function validateAndBuildRestoredState(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Backup root must be a valid JSON object');
+  }
+  if (!parsed.store || typeof parsed.store !== 'object' || Array.isArray(parsed.store)) {
+    throw new Error('Backup is missing a valid "store" object');
+  }
+  if (!Array.isArray(parsed.items)) {
+    throw new Error('Backup is missing a valid "items" array');
+  }
+
+  const requiredArrayCols = [
+    'items', 'customers', 'salesOrders', 'invoices', 'customerPayments',
+    'returns', 'creditNotes', 'adjustments', 'vendors', 'purchaseOrders',
+    'purchaseReceives', 'bills', 'paymentsMade', 'vendorCredits', 'sessions',
+    'packages', 'itemGroups'
+  ];
+
+  for (const col of requiredArrayCols) {
+    if (parsed[col] === undefined) continue;
+    if (!Array.isArray(parsed[col])) {
+      throw new Error(`Corrupted backup: "${col}" must be an array`);
+    }
+    for (let i = 0; i < parsed[col].length; i++) {
+      const rec = parsed[col][i];
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+        throw new Error(`Corrupted backup: invalid record at ${col}[${i}]`);
+      }
+      const key = col === 'packages' ? (rec.id || rec.pkgNo) : rec.id;
+      if (!key || typeof key !== 'string') {
+        throw new Error(`Corrupted backup: missing string ID at ${col}[${i}]`);
+      }
+      if (col === 'items') {
+        if (!rec.name || typeof rec.name !== 'string') {
+          throw new Error(`Corrupted backup: item at items[${i}] is missing name`);
+        }
+        if (rec.stock !== undefined && !Number.isFinite(Number(rec.stock))) {
+          throw new Error(`Corrupted backup: invalid stock number on item "${rec.name}"`);
+        }
+        if (rec.sellingRate !== undefined && !Number.isFinite(Number(rec.sellingRate))) {
+          throw new Error(`Corrupted backup: invalid sellingRate on item "${rec.name}"`);
+        }
+      }
+      if (col === 'invoices') {
+        if (!Array.isArray(rec.items)) {
+          throw new Error(`Corrupted backup: invoice "${rec.id}" has invalid items list`);
+        }
+        if (!rec.summary || typeof rec.summary !== 'object' || Array.isArray(rec.summary)) {
+          throw new Error(`Corrupted backup: invoice "${rec.id}" is missing summary object`);
+        }
+      }
+    }
+  }
+
+  const base = defaultState();
+  const next = Object.assign(base, JSON.parse(JSON.stringify(parsed)));
+  next.store = Object.assign(defaultState().store, next.store || {}, { _updatedAt: Date.now() });
+  delete next.store.gstApiKey;
+  next.store.setupDone = true;
+  if (!next.customers.some(c => c.id === 'c0')) {
+    next.customers = [defaultState().customers[0], ...next.customers];
+  }
+  if (!Array.isArray(next.posTabs) || !next.posTabs.length) {
+    next.posTabs = [blankInvoiceTab('pt-1', 'Sales Invoice')];
+    next.activePosTabId = 'pt-1';
+  }
+  return {
+    state: next,
+    report: {
+      items: next.items.length,
+      customers: next.customers.filter(c => c.id !== 'c0').length,
+      invoices: next.invoices.length,
+      vendors: next.vendors.length,
+      bills: next.bills.length,
+      returns: next.returns.length
+    }
+  };
+}
+
 function processRestoreBackup() {
   const file = document.getElementById('restore-file-inp')?.files?.[0];
   if (!file) return toast('Choose a JSON backup file first', 'err');
   const reader = new FileReader();
   reader.onload = () => {
+    const prevSnapshot = JSON.stringify(st);
     try {
       const parsed = JSON.parse(String(reader.result || '{}'));
-      if (!parsed.store || !Array.isArray(parsed.items)) throw new Error('Invalid Retail POS backup format');
-      lastLocalBackupSnap = JSON.stringify(st);
-      const base = defaultState();
-      st = Object.assign(base, parsed);
-      st.store = Object.assign(base.store, parsed.store || {}, { _updatedAt: Date.now() });
-      delete st.store.gstApiKey;
-      st.store.setupDone = true;
+      const { state: nextState, report } = validateAndBuildRestoredState(parsed);
 
       const cols = ['items','customers','salesOrders','invoices','customerPayments','returns','creditNotes','adjustments','vendors','purchaseOrders','purchaseReceives','bills','paymentsMade','vendorCredits','sessions','packages'];
       const hints = [['settings', 'main']];
       cols.forEach(c => {
-        (st[c] || []).forEach(rec => {
+        (nextState[c] || []).forEach(rec => {
           if (rec && rec.id && !(c === 'customers' && rec.id === 'c0')) hints.push([c, rec.id]);
         });
       });
 
+      lastLocalBackupSnap = prevSnapshot;
+      st = nextState;
       closeModal();
       render(hints);
-      toast('Backup restored successfully!', 'ok');
+      toast(`Restored: ${report.items} items, ${report.invoices} invoices, ${report.customers} customers, ${report.bills} bills`, 'ok');
     } catch (err) {
-      toast('Restore failed: ' + err.message, 'err');
+      // Atomic rollback so original state is never left corrupted
+      try { st = JSON.parse(prevSnapshot); } catch (_) {}
+      toast('Restore rejected (original data preserved): ' + err.message, 'err');
     }
   };
   reader.readAsText(file);

@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Run Automated POS & GST Tests
+        run: npm test
+
       - name: Inject Google OAuth Secrets into main.js
         shell: bash
         env:

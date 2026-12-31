@@ -86,7 +86,7 @@ function calcCart(tab) {
   const finalSub = +(subTotal * factor).toFixed(2);
   const finalTax = +(taxSum * factor).toFixed(2);
   const cgst = interState ? 0 : +(finalTax / 2).toFixed(2);
-  const sgst = interState ? 0 : +(finalTax / 2).toFixed(2);
+  const sgst = interState ? 0 : +(finalTax - cgst).toFixed(2);
   const igst = interState ? finalTax : 0;
 
   const grossBeforeDed = finalSub + finalTax;
@@ -399,6 +399,9 @@ function submitPartialDueSale(total) {
   }
 
   const tab = activePosTab(), cust = getCust(tab.customerId), c = calcCart(tab);
+  if (!cust || cust.id === 'c0') {
+    return toast('Select a named customer before saving a due/credit sale', 'err');
+  }
   const id = resolveInvoiceNoForTab(tab);
   if (!id) return;
   const dirtyHints = [];
@@ -429,7 +432,8 @@ function submitPartialDueSale(total) {
   payments.push({ mode: 'Due Balance', amount: dueAmt, ref: note || 'Pay Later' });
 
   st.invoices.unshift({
-    id, counterCode: isUsingCounterCode() ? getLocalCounterCode() : '',
+    id, billUid: `${CLIENT_ID}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    counterCode: isUsingCounterCode() ? getLocalCounterCode() : '',
     sessionId: openSession().id, date: todayStr(), dateISO: todayISO(),
     customerId: cust.id, customerName: cust.name, customerGstin: cust.gstin || '',
     customerState: cust.state || st.store.state,
@@ -584,6 +588,9 @@ function submitSplitSale(tot) {
 
 function finalizeSale(payments, status) {
   const tab = activePosTab(), cust = getCust(tab.customerId), c = calcCart(tab);
+  if (status === 'Credit' && (!cust || cust.id === 'c0')) {
+    return toast('Select a named customer before making a Credit Sale', 'err');
+  }
   const id = resolveInvoiceNoForTab(tab);
   if (!id) return;
   const dirtyHints = [];
@@ -614,7 +621,8 @@ function finalizeSale(payments, status) {
   const balanceDue = status === 'Credit' ? c.total : 0;
 
   st.invoices.unshift({
-    id, counterCode: isUsingCounterCode() ? getLocalCounterCode() : '',
+    id, billUid: `${CLIENT_ID}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    counterCode: isUsingCounterCode() ? getLocalCounterCode() : '',
     sessionId: openSession().id, date: todayStr(), dateISO: todayISO(),
     customerId: cust.id, customerName: cust.name, customerGstin: cust.gstin || '',
     customerState: cust.state || st.store.state,
@@ -872,7 +880,7 @@ function voidInvoice(invId) {
     const it = getItem(l.itemId);
     if (it && unreturned > 0) {
       it.stock = +(it.stock + unreturned).toFixed(2);
-      dirtyHints.push(['items', it.id]);
+      queueStockDelta(it.id, Number(unreturned));
     }
   });
 

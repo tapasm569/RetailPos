@@ -47,6 +47,10 @@ function completeStoreSetup() {
   const state = document.getElementById('su-state').value;
   if (!name) return toast('Please enter your Store Name', 'err');
   if (!cashier) return toast('Please enter Cashier / Owner Name', 'err');
+  const setupGstin = document.getElementById('su-gstin').value.trim().toUpperCase();
+  if (setupGstin && setupGstin !== '00AAAAA0000A1ZT' && !validateGstinChecksum(setupGstin)) {
+    return toast('Invalid 15-digit Store GSTIN (check format & check digit)', 'err');
+  }
 
   const useCc = Boolean(document.getElementById('su-use-cc')?.checked);
   if (useCc) {
@@ -157,12 +161,17 @@ function updatePcCounterPromptUI() {
         warnEl.textContent = 'Only 1–3 letters/numbers allowed (A–Z, 0–9).';
       } else {
         const used = countInvoicesUsingCode(cc);
+        const cfWrap = document.getElementById('pc-cc-confirm-wrap');
+        const cfChk = document.getElementById('pc-cc-confirm-dup');
         if (used.count > 0) {
-          warnEl.style.color = 'var(--amber)';
-          warnEl.textContent = `Warning: ${used.count} existing invoice(s) already use "${cc}" (e.g. ${used.sample}). Only keep "${cc}" if this is that same PC; on a second PC, pick a new code like C2.`;
+          warnEl.style.color = 'var(--red)';
+          warnEl.textContent = `BLOCKED: ${used.count} existing invoice(s) already use "${cc}" (e.g. ${used.sample}). Pick a new code like C2, or tick the replacement PC confirmation below.`;
+          if (cfWrap) cfWrap.style.display = 'flex';
         } else {
           warnEl.style.color = 'var(--green)';
           warnEl.textContent = `"${cc}" is unused — safe for this PC.`;
+          if (cfWrap) cfWrap.style.display = 'none';
+          if (cfChk) cfChk.checked = false;
         }
       }
     } else {
@@ -182,6 +191,11 @@ function saveNewPcCounterSetup() {
   if (isMulti) {
     const cc = validateCounterCode(document.getElementById('pc-cc-inp')?.value);
     if (!cc) return toast('Enter a valid 1–3 char Counter Code (e.g. C1, C2, C10)', 'err');
+    const used = countInvoicesUsingCode(cc);
+    const confirmed = Boolean(document.getElementById('pc-cc-confirm-dup')?.checked);
+    if (used.count > 0 && !confirmed) {
+      return toast(`Counter code "${cc}" is already used by ${used.count} bill(s). Choose a unique code or confirm replacement PC.`, 'err');
+    }
     setUseCounterCode(true);
     setLocalCounterCode(cc);
   } else {
@@ -752,8 +766,16 @@ function saveItem(editId) {
     img: imgVal
   };
   let id = editId;
-  if (editId) Object.assign(getItem(editId), d);
-  else { id = genDocId('ITM-'); st.items.unshift({ id, ...d }); }
+  if (editId) {
+    const ex = getItem(editId);
+    const oldStock = Number(ex?.stock || 0);
+    const delta = +(Number(d.stock) - oldStock).toFixed(3);
+    Object.assign(ex, d);
+    if (Math.abs(delta) > 0.0001) queueStockDelta(editId, delta);
+  } else {
+    id = genDocId('ITM-');
+    st.items.unshift({ id, ...d });
+  }
   closeModal(); render([['items', id], ['settings', 'main']]); toast('Item saved', 'ok');
 }
 
@@ -776,7 +798,43 @@ function renderAdjustmentsPage(main) {
 }
 function openAdjModal() {
   if (!st.items.length) return toast('Add items first', 'err');
-  openModal('Stock Adjustment', `<select id="aj-i">${st.items.map(i=>`<option value="${i.id}">${esc(i.name)} (${i.stock})</option>`).join('')}</select><div class="fg-2"><div class="fg"><label>Qty (+ / -)</label><input id="aj-q" type="number" value="10"></div><div class="fg"><label>Reason</label><input id="aj-r" value="Stock recount"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="const it=getItem(document.getElementById('aj-i').value),q=parseFloat(document.getElementById('aj-q').value)||0;it.stock=Math.max(0,+(it.stock+q).toFixed(2));const aid=genDocId('ADJ-');st.adjustments.unshift({id:aid,date:todayStr(),item:it.name,reason:document.getElementById('aj-r').value,qtyChange:q});closeModal();render([['items',it.id],['adjustments',aid]])">Save</button>`);
+  openModal('Stock Adjustment', `
+    <div class="fg"><label>Item</label><select id="aj-i">${st.items.map(i=>`<option value="${i.id}">${esc(i.name)} (On hand: ${i.stock} ${esc(i.unit||'PCS')})</option>`).join('')}</select></div>
+    <div class="fg-2">
+      <div class="fg"><label>Qty Change (+ / -, non-zero)</label><input id="aj-q" type="number" step="any" value="1"></div>
+      <div class="fg"><label>Reason *</label><input id="aj-r" value="Stock recount" placeholder="e.g. Damaged, Audit recount"></div>
+    </div>
+  `, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="submitStockAdjustment()">Save Adjustment</button>`);
+}
+
+function submitStockAdjustment(itemIdArg, qtyArg, reasonArg) {
+  const itemId = itemIdArg !== undefined ? itemIdArg : document.getElementById('aj-i')?.value;
+  const rawQty = qtyArg !== undefined ? qtyArg : document.getElementById('aj-q')?.value;
+  const reason = String(reasonArg !== undefined ? reasonArg : (document.getElementById('aj-r')?.value || '')).trim();
+  const it = getItem(itemId);
+  if (!it) { toast('Select a valid item', 'err'); return false; }
+  const q = parseFloat(rawQty);
+  if (!Number.isFinite(q) || q === 0) {
+    toast('Adjustment quantity must be a non-zero number', 'err');
+    return false;
+  }
+  if (!reason) {
+    toast('Please enter a reason for the stock adjustment', 'err');
+    return false;
+  }
+  const nextStock = +(Number(it.stock || 0) + q).toFixed(2);
+  if (nextStock < 0 && !st.store.allowNegativeStock) {
+    toast(`Cannot reduce stock below 0 (Available: ${it.stock}, Requested: ${q})`, 'err');
+    return false;
+  }
+  it.stock = nextStock;
+  queueStockDelta(it.id, Number(q));
+  const aid = genDocId('ADJ-');
+  st.adjustments.unshift({ id: aid, date: todayStr(), dateISO: todayISO(), itemId: it.id, item: it.name, reason, qtyChange: +q.toFixed(2) });
+  if (itemIdArg === undefined) closeModal();
+  render([['adjustments', aid]]);
+  toast(`Stock adjusted by ${q > 0 ? '+' : ''}${q} for ${it.name}`, 'ok');
+  return true;
 }
 
 function renderCustomersPage(main) {
@@ -796,6 +854,10 @@ function openCustModal(editId = null, pickPos = false) {
 }
 function saveCust(editId, pickPos) {
   const name = document.getElementById('cm-n').value.trim(); if (!name) return toast('Customer name required', 'err');
+  const cgstin = document.getElementById('cm-g').value.trim().toUpperCase();
+  if (cgstin && cgstin !== '00AAAAA0000A1ZT' && !validateGstinChecksum(cgstin)) {
+    return toast('Invalid 15-digit Customer GSTIN (check format & check digit)', 'err');
+  }
   const d = { name, email:document.getElementById('cm-e').value.trim(), phone:document.getElementById('cm-p').value.trim(), gstin:document.getElementById('cm-g').value.trim().toUpperCase(), state:document.getElementById('cm-st').value, address:document.getElementById('cm-ad').value.trim(), type:'Business', terms:'Due On Receipt' };
   let id = editId;
   if (editId) Object.assign(getCust(editId), d);
@@ -986,7 +1048,7 @@ function renderPaymentsMadePage(main) { main.innerHTML = `<div class="o-hdr"><di
 function renderVendorCreditsPage(main) { main.innerHTML = `<div class="o-hdr"><div class="o-title">Vendor Credits (${st.vendorCredits.length})</div><button class="btn-blue" onclick="openNewVendorCreditModal()">+ New Credit</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>DATE</th><th>CREDIT#</th><th>VENDOR</th><th>REASON</th><th class="tr-r">BALANCE</th></tr></thead><tbody>${st.vendorCredits.map(vc=>`<tr><td>${vc.date}</td><td>${vc.id}</td><td>${esc(getVendor(vc.vendorId).name)}</td><td>${esc(vc.reason)}</td><td class="tr-r">${fmt(vc.balance)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty-box">No vendor credits yet.</td></tr>'}</tbody></table></div>`; }
 
 function openVendorModal(editId = null) { const v = editId ? getVendor(editId) : { name:'', company:'', contact:'', email:'', phone:'', gstin:'', state:st.store.state, address:'', terms:'Net 15' }; openModal(editId?'Edit Vendor':'New Vendor', `<div class="fg-2"><div class="fg s2"><label>GSTIN</label><div style="display:flex;gap:6px"><input id="vm-g" value="${esc(v.gstin)}" maxlength="15" style="flex:1;text-transform:uppercase"><button type="button" class="btn-blue" onclick="fetchGstinDetails('vm-g','vm')">Get Details</button></div><div id="gst-fetch-status" style="font-size:11.5px;margin-top:2px"></div></div><div class="fg"><label>Vendor Name *</label><input id="vm-n" value="${esc(v.name)}"></div><div class="fg"><label>Company</label><input id="vm-co" value="${esc(v.company)}"></div><div class="fg"><label>Phone</label><input id="vm-ph" value="${esc(v.phone)}"></div><div class="fg"><label>Email</label><input id="vm-em" value="${esc(v.email)}"></div><div class="fg"><label>State</label><select id="vm-st">${stateOptionsHtml(v.state || st.store.state)}</select></div><div class="fg s2"><label>Address</label><textarea id="vm-ad" rows="2">${esc(v.address)}</textarea></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveVendorModal('${editId||''}')">Save</button>`); }
-function saveVendorModal(editId) { const name = document.getElementById('vm-n').value.trim(); if (!name) return toast('Vendor name required', 'err'); const d = { name, company:document.getElementById('vm-co').value.trim(), contact:'', phone:document.getElementById('vm-ph').value.trim(), email:document.getElementById('vm-em').value.trim(), gstin:document.getElementById('vm-g').value.trim().toUpperCase(), state:document.getElementById('vm-st').value, terms:'Net 15', address:document.getElementById('vm-ad').value.trim() }; let id = editId; if (editId) Object.assign(getVendor(editId), d); else { id = genDocId('VND-'); st.vendors.unshift({ id, status:'Active', unusedCredits:0, comments:[], timeline:[], ...d }); st.selectedVendorId = id; } closeModal(); render([['vendors', id]]); }
+function saveVendorModal(editId) { const name = document.getElementById('vm-n').value.trim(); if (!name) return toast('Vendor name required', 'err'); const vgstin = document.getElementById('vm-g').value.trim().toUpperCase(); if (vgstin && vgstin !== '00AAAAA0000A1ZT' && !validateGstinChecksum(vgstin)) return toast('Invalid 15-digit Vendor GSTIN (check format & check digit)', 'err'); const d = { name, company:document.getElementById('vm-co').value.trim(), contact:'', phone:document.getElementById('vm-ph').value.trim(), email:document.getElementById('vm-em').value.trim(), gstin:document.getElementById('vm-g').value.trim().toUpperCase(), state:document.getElementById('vm-st').value, terms:'Net 15', address:document.getElementById('vm-ad').value.trim() }; let id = editId; if (editId) Object.assign(getVendor(editId), d); else { id = genDocId('VND-'); st.vendors.unshift({ id, status:'Active', unusedCredits:0, comments:[], timeline:[], ...d }); st.selectedVendorId = id; } closeModal(); render([['vendors', id]]); }
 
 let draftPOLines = [];
 function openNewPOModal(presetVendorId = null) { const av = st.vendors.filter(v => v.status === 'Active'); if (!av.length) return toast('Add a Vendor first', 'err'); if (!st.items.length) return toast('Add Items first', 'err'); draftPOLines = [{ itemId: st.items[0].id, qty: 10, rate: st.items[0].purchaseRate, taxRate: st.items[0].taxRate }]; openModal('New Purchase Order', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="po-v">${av.map(v=>`<option value="${v.id}" ${v.id===presetVendorId?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Discount %</label><input id="po-disc" type="number" min="0" max="100" value="0" oninput="renderDraftPOLines()"></div></div><div id="po-lines-host"></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveNewPO('Issued')">Save &amp; Issue</button>`, true); renderDraftPOLines(); }
@@ -995,11 +1057,11 @@ function renderDraftPOLines() { const dp = Math.min(100, Math.max(0, parseFloat(
 function saveNewPO(status) { const vendorId = document.getElementById('po-v').value, dp = Math.min(100, Math.max(0, parseFloat(document.getElementById('po-disc').value) || 0)); let sub = 0, tax = 0; const items = draftPOLines.map(l => { const it = getItem(l.itemId), s = l.qty * l.rate * (1 - dp / 100), t = s * (l.taxRate / 100); sub += s; tax += t; return { itemId: it.id, name: it.name, sku: it.sku, qty: l.qty, receivedQty: 0, rate: l.rate, taxRate: l.taxRate }; }); const id = genDocId('PO-'), total = +(sub + tax).toFixed(2); st.purchaseOrders.unshift({ id, date: todayStr(), vendorId, status, receivedStatus: 'Not Received', billedStatus: 'Not Billed', discountPct: dp, items, subTotal: +sub.toFixed(2), tax: +tax.toFixed(2), total }); closeModal(); goOffice('purchaseorders'); render([['purchaseOrders', id]]); }
 function issuePO(id) { st.purchaseOrders.find(x => x.id === id).status = 'Issued'; render([['purchaseOrders', id]]); }
 function openNewReceiveModal(presetPoId = null) { const openPOs = st.purchaseOrders.filter(p => p.status === 'Issued' && p.receivedStatus !== 'Received'); if (!openPOs.length) return toast('No open Issued POs', 'warn'); const po = presetPoId ? (openPOs.find(x => x.id === presetPoId) || openPOs[0]) : openPOs[0]; openModal('Receive Goods', `<table class="o-tbl" style="border:1px solid var(--border)"><thead><tr><th>Item</th><th class="tr-r">Ordered</th><th class="tr-r">Recv Now</th></tr></thead><tbody>${po.items.map((l,i)=>{const rem=Math.max(0,l.qty-(l.receivedQty||0));return`<tr><td>${esc(l.name)}</td><td class="tr-r">${l.qty}</td><td class="tr-r"><input id="prq-${i}" type="number" min="0" max="${rem}" value="${rem}" style="width:70px;text-align:right"></td></tr>`;}).join('')}</tbody></table>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-green" onclick="saveReceive('${po.id}')">Save &amp; Add Stock</button>`, true); }
-function saveReceive(poId) { const po = st.purchaseOrders.find(x => x.id === poId); const rec = []; let tq = 0; const hints = [['purchaseOrders', po.id]]; po.items.forEach((l, i) => { const q = Math.min(l.qty - (l.receivedQty || 0), Math.max(0, parseFloat(document.getElementById(`prq-${i}`).value) || 0)); if (q > 0) { l.receivedQty = (l.receivedQty || 0) + q; const it = getItem(l.itemId); if (it) { it.stock = +(it.stock + q).toFixed(2); hints.push(['items', it.id]); } rec.push({ itemId: l.itemId, name: l.name, qty: q, rate: l.rate, taxRate: l.taxRate }); tq += q; } }); if (tq <= 0) return toast('Enter qty > 0', 'err'); po.receivedStatus = po.items.every(l => (l.receivedQty || 0) >= l.qty) ? 'Received' : 'Partially Received'; const id = genDocId('PR-'); st.purchaseReceives.unshift({ id, date: todayStr(), poId: po.id, vendorId: po.vendorId, status: 'Received', billed: po.billedStatus === 'Billed', items: rec, totalQty: tq }); hints.push(['purchaseReceives', id]); closeModal(); goOffice('purchasereceives'); render(hints); }
+function saveReceive(poId) { const po = st.purchaseOrders.find(x => x.id === poId); const rec = []; let tq = 0; const hints = [['purchaseOrders', po.id]]; po.items.forEach((l, i) => { const q = Math.min(l.qty - (l.receivedQty || 0), Math.max(0, parseFloat(document.getElementById(`prq-${i}`).value) || 0)); if (q > 0) { l.receivedQty = (l.receivedQty || 0) + q; const it = getItem(l.itemId); if (it) { it.stock = +(it.stock + q).toFixed(2); queueStockDelta(it.id, Number(q)); } rec.push({ itemId: l.itemId, name: l.name, qty: q, rate: l.rate, taxRate: l.taxRate }); tq += q; } }); if (tq <= 0) return toast('Enter qty > 0', 'err'); po.receivedStatus = po.items.every(l => (l.receivedQty || 0) >= l.qty) ? 'Received' : 'Partially Received'; const id = genDocId('PR-'); st.purchaseReceives.unshift({ id, date: todayStr(), poId: po.id, vendorId: po.vendorId, status: 'Received', billed: po.billedStatus === 'Billed', items: rec, totalQty: tq }); hints.push(['purchaseReceives', id]); closeModal(); goOffice('purchasereceives'); render(hints); }
 function convertPOToBill(poId) { const po = st.purchaseOrders.find(x => x.id === poId); if (!po || po.billedStatus === 'Billed') return toast('Already billed', 'warn'); const id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId: po.vendorId, poId: po.id, status: 'Open', items: JSON.parse(JSON.stringify(po.items)), subTotal: po.subTotal, tax: po.tax, total: po.total, paidAmount: 0, balance: po.total }); po.billedStatus = 'Billed'; st.purchaseReceives.filter(r => r.poId === po.id).forEach(r => { r.billed = true; }); goOffice('bills'); render([['bills', id], ['purchaseOrders', po.id]]); }
 function convertReceiveToBill(prId) { const pr = st.purchaseReceives.find(x => x.id === prId); const po = st.purchaseOrders.find(x => x.id === pr?.poId); if (!pr || pr.billed || (po && po.billedStatus === 'Billed')) return toast('Already billed', 'warn'); let s = 0, t = 0; pr.items.forEach(l => { const x = l.qty * l.rate; s += x; t += x * (l.taxRate / 100); }); const tot = +(s + t).toFixed(2), id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId: pr.vendorId, poId: pr.poId, status: 'Open', items: JSON.parse(JSON.stringify(pr.items)), subTotal: +s.toFixed(2), tax: +t.toFixed(2), total: tot, paidAmount: 0, balance: tot }); pr.billed = true; const hints = [['bills', id], ['purchaseReceives', pr.id]]; if (po) { po.billedStatus = 'Billed'; hints.push(['purchaseOrders', po.id]); } goOffice('bills'); render(hints); }
 function openNewBillModal(vid = null) { const av = st.vendors.filter(v => v.status === 'Active'); if (!av.length) return toast('Add a Vendor first', 'err'); if (!st.items.length) return toast('Add Items first', 'err'); openModal('New Vendor Bill', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="bl-v">${av.map(v=>`<option value="${v.id}" ${v.id===vid?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Item</label><select id="bl-it">${st.items.map(i=>`<option value="${i.id}">${esc(i.name.slice(0,32))}</option>`).join('')}</select></div><div class="fg"><label>Qty</label><input id="bl-q" type="number" min="1" value="10"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveManualBill()">Save Bill</button>`); }
-function saveManualBill() { const vendorId = document.getElementById('bl-v').value, it = getItem(document.getElementById('bl-it').value), qty = Math.max(1, parseFloat(document.getElementById('bl-q').value) || 1); const sub = +(qty * it.purchaseRate).toFixed(2), tax = +(sub * (it.taxRate / 100)).toFixed(2), total = +(sub + tax).toFixed(2); it.stock = +(it.stock + qty).toFixed(2); const id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId, poId: '', status: 'Open', items: [{ itemId: it.id, name: it.name, qty, rate: it.purchaseRate, taxRate: it.taxRate }], subTotal: sub, tax, total, paidAmount: 0, balance: total }); closeModal(); goOffice('bills'); render([['bills', id], ['items', it.id]]); }
+function saveManualBill() { const vendorId = document.getElementById('bl-v').value, it = getItem(document.getElementById('bl-it').value), qty = Math.max(1, parseFloat(document.getElementById('bl-q').value) || 1); const sub = +(qty * it.purchaseRate).toFixed(2), tax = +(sub * (it.taxRate / 100)).toFixed(2), total = +(sub + tax).toFixed(2); it.stock = +(it.stock + qty).toFixed(2); queueStockDelta(it.id, Number(qty)); const id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId, poId: '', status: 'Open', items: [{ itemId: it.id, name: it.name, qty, rate: it.purchaseRate, taxRate: it.taxRate }], subTotal: sub, tax, total, paidAmount: 0, balance: total }); closeModal(); goOffice('bills'); render([['bills', id]]); }
 function openRecordPaymentMadeModal(presetVid = null, presetBid = null) { if (!st.vendors.length) return toast('Add a Vendor first', 'err'); const vId = presetVid || st.vendors[0].id; const unpaid = st.bills.filter(b => b.vendorId === vId && b.balance > 0 && b.status !== 'Void'); const tb = presetBid ? unpaid.find(b => b.id === presetBid) : unpaid[0]; openModal('Record Payment Made', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="pm-v">${st.vendors.map(v=>`<option value="${v.id}" ${v.id===vId?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Bill</label><select id="pm-b">${unpaid.map(b=>`<option value="${b.id}" ${tb&&b.id===tb.id?'selected':''}>${b.id} (${fmt(b.balance)})</option>`).join('')}</select></div><div class="fg"><label>Amount (₹)</label><input id="pm-a" type="number" min="0.01" step="0.01" value="${tb?tb.balance:0}"></div><div class="fg"><label>Mode</label><select id="pm-m"><option>Bank Transfer</option><option>UPI</option><option>Cash</option></select></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-green" onclick="savePaymentMade()">Save</button>`); }
 function savePaymentMade() { const vendorId = document.getElementById('pm-v').value, billId = document.getElementById('pm-b').value, amt = Math.max(0, parseFloat(document.getElementById('pm-a').value) || 0); if (amt <= 0) return; const mode = document.getElementById('pm-m').value, hints = [['vendors', vendorId]]; if (billId) { const b = st.bills.find(x => x.id === billId), app = Math.min(b.balance, amt); b.paidAmount = +(b.paidAmount + app).toFixed(2); b.balance = +(b.total - b.paidAmount).toFixed(2); b.status = b.balance <= 0.01 ? 'Paid' : 'Partially Paid'; hints.push(['bills', b.id]); } const pmId = genDocId('PM-'); st.paymentsMade.unshift({ id: pmId, date: todayStr(), vendorId, billId, mode, paidThrough: mode === 'Cash' ? 'Petty Cash' : 'Bank', amount: amt }); hints.push(['paymentsMade', pmId]); closeModal(); render(hints); }
 function openNewVendorCreditModal(vid = null) { if (!st.vendors.length) return toast('Add a Vendor first', 'err'); openModal('New Vendor Credit', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="vc-v">${st.vendors.map(v=>`<option value="${v.id}" ${v.id===vid?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Amount (₹)</label><input id="vc-a" type="number" min="1" value="0"></div><div class="fg s2"><label>Reason</label><input id="vc-r" value="Purchase return"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="const v=getVendor(document.getElementById('vc-v').value),a=parseFloat(document.getElementById('vc-a').value)||0;if(a>0){v.unusedCredits+=a;const id=genDocId('DN-');st.vendorCredits.unshift({id,date:todayStr(),vendorId:v.id,ref:'RET',reason:document.getElementById('vc-r').value,total:a,balance:a,status:'Open'});closeModal();goOffice('vendorcredits');render([['vendors',v.id],['vendorCredits',id]]);}">Save</button>`); }
@@ -1137,9 +1199,19 @@ function updateSettingsInvPreview() {
 function saveSettings() {
   const s = st.store;
   const useCc = Boolean(document.getElementById('s-use-cc')?.checked);
+  const storeGstin = document.getElementById('s-g').value.trim().toUpperCase();
+  if (storeGstin && storeGstin !== '00AAAAA0000A1ZT' && !validateGstinChecksum(storeGstin)) {
+    return toast('Invalid 15-digit Store GSTIN (check format & check digit)', 'err');
+  }
   if (useCc) {
     const ccSave = validateCounterCode(document.getElementById('s-cc').value);
     if (!ccSave) return toast('Counter Code must be 1–3 letters/numbers (e.g. C1, C2, C10)', 'err');
+    if (ccSave !== getLocalCounterCode()) {
+      const used = countInvoicesUsingCode(ccSave);
+      if (used.count > 0 && !confirm(`Counter code "${ccSave}" is already used by ${used.count} bill(s) (e.g. ${used.sample}). Only continue if this is the same/replaced PC.`)) {
+        return;
+      }
+    }
     setUseCounterCode(true);
     setLocalCounterCode(ccSave);
   } else {
@@ -1149,7 +1221,7 @@ function saveSettings() {
 
   s.name = document.getElementById('s-n').value.trim() || s.name;
   s.cashier = document.getElementById('s-c').value.trim() || s.cashier;
-  s.gstin = document.getElementById('s-g').value.trim().toUpperCase();
+  s.gstin = storeGstin;
   s.state = document.getElementById('s-s').value;
   s.phone = document.getElementById('s-p').value.trim();
   s.prefix = (document.getElementById('s-pr').value.trim().toUpperCase().replace(/[^A-Z0-9/-]/g, '') || 'INV');
