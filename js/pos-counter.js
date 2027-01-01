@@ -1041,11 +1041,33 @@ function openSOModal() {
 }
 function loadSOIntoPos(soId) {
   const so = st.salesOrders.find(s => s.id === soId); if (!so) return;
-  st.shell = 'pos'; if (activePosTab().type !== 'invoice') addPosTab();
-  activePosTab().customerId = so.customerId;
-  so.items.forEach(x => addCartItem(x.itemId, x.qty));
-  so.status = 'Invoiced';
-  closeModal(); render([['salesOrders', so.id]]);
+  st.shell = 'pos';
+  if (activePosTab().type !== 'invoice' || (activePosTab().items && activePosTab().items.length > 0)) {
+    addPosTab();
+  }
+  const tab = activePosTab();
+  tab.customerId = so.customerId;
+  let addedAny = 0, skipped = 0;
+  (so.items || []).forEach(x => {
+    const beforeLen = tab.items.length;
+    const prevLine = tab.items.find(l => l.itemId === x.itemId);
+    const prevQty = prevLine ? Number(prevLine.qty || 0) : 0;
+    addCartItem(x.itemId, x.qty);
+    const line = tab.items.find(l => l.itemId === x.itemId);
+    const didAdd = tab.items.length > beforeLen || (line && Number(line.qty || 0) > prevQty);
+    if (didAdd && line) {
+      if (Number.isFinite(Number(x.rate)) && Number(x.rate) >= 0) line.rate = Number(x.rate);
+      if (Number.isFinite(Number(x.taxRate)) && Number(x.taxRate) >= 0) line.taxRate = Number(x.taxRate);
+      addedAny++;
+    } else {
+      skipped++;
+    }
+  });
+  if (Number(so.discountPct) > 0) tab.billDiscPct = Math.min(100, Math.max(0, Number(so.discountPct)));
+  if (addedAny > 0 && skipped === 0) so.status = 'Invoiced';
+  else if (skipped > 0) toast(`${skipped} item(s) could not be loaded (check stock) — SO left Confirmed`, 'warn');
+  closeModal();
+  render([['salesOrders', so.id]]);
 }
 
 function lockRegister() {

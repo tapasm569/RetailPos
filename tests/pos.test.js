@@ -512,3 +512,147 @@ test('17. main.js enforces single-instance lock & rejects busy port 48120 cleanl
   assert.ok(mainSrc.includes('dialog.showErrorBox'), 'Missing error dialog');
   assert.ok(!mainSrc.includes('appServer.listen(0,'), 'Broken port 0 fallback must be removed');
 });
+
+
+test('18. Multi-item PO (openNewPOModal/saveNewPO), edit, partial receives with PO discount & no double-billing', () => {
+  const { ctx } = createPosSandbox();
+  const mockMain = { innerHTML: '' };
+  ctx.__mockMain = mockMain;
+  vm.runInContext('renderPurchaseOrdersPage(__mockMain);', ctx);
+  assert.ok(mockMain.innerHTML.includes('onclick="openNewPOModal()"'), 'PO button must wire to openNewPOModal()');
+
+  vm.runInContext(`
+    st.vendors.push({ id: 'v1', name: 'Supreme Distributors', gstin: '19ABCDE1234F1ZX', state: 'West Bengal', status: 'Active' });
+    st.items[1].stock = 2; // low stock (reorder=5)
+    openNewPOModal();
+    document.getElementById('po-v').value = 'v1';
+    document.getElementById('ord-disc').value = '10';
+    addItemToOrderDraft('i1', 10); // 10 * 80 = 800
+    addItemToOrderDraft('i1', 5);  // merged -> qty 15 = 1200
+    addAllLowStockToPoDraft();     // adds i2 qty 8 * 100 = 800
+    saveNewPO('Issued');
+  `, ctx);
+
+  const po = vm.runInContext('st.purchaseOrders[0]', ctx);
+  assert.equal(po.items.length, 2);
+  assert.equal(po.items[0].qty, 15);
+  assert.equal(po.items[1].qty, 8);
+  assert.equal(po.discountPct, 10);
+  assert.equal(po.subTotal, 1800);
+  assert.equal(po.tax, 324);
+  assert.equal(po.total, 2124);
+
+  // Edit PO before receiving (keep 10% discount, set i1=10 @ 100, i2=10 @ 50 -> gross 1500, -10%=1350, +18%=1593)
+  vm.runInContext(`
+    openNewPOModal(null, st.purchaseOrders[0].id);
+    updateOrderDraftLine(0, 'qty', '10');
+    updateOrderDraftLine(0, 'rate', '100');
+    updateOrderDraftLine(1, 'qty', '10');
+    updateOrderDraftLine(1, 'rate', '50');
+    saveNewPO('Issued');
+  `, ctx);
+  assert.equal(vm.runInContext('st.purchaseOrders[0].total', ctx), 1593);
+
+  // Partial Receive #1: 4 of i1 + 5 of i2 -> convertReceiveToBill must apply 10% PO discount (=690.30) & set Partially Billed
+  vm.runInContext(`
+    var poId = st.purchaseOrders[0].id;
+    openNewReceiveModal(poId);
+    document.getElementById('prq-0').value = '4';
+    document.getElementById('prq-1').value = '5';
+    saveReceive(poId);
+    convertReceiveToBill(st.purchaseReceives[0].id);
+  `, ctx);
+  const afterR1 = vm.runInContext('({ po: st.purchaseOrders[0], b1: st.bills[0] })', ctx);
+  assert.equal(afterR1.po.receivedStatus, 'Partially Received');
+  assert.equal(afterR1.po.billedStatus, 'Partially Billed');
+  assert.equal(afterR1.b1.subTotal, 585);
+  assert.equal(afterR1.b1.tax, 105.3);
+  assert.equal(afterR1.b1.total, 690.3);
+
+  // Partial Receive #2: remaining 6 of i1 + 5 of i2 -> convertReceiveToBill must bill remaining 902.70 & set Billed
+  vm.runInContext(`
+    var poId = st.purchaseOrders[0].id;
+    openNewReceiveModal(poId);
+    document.getElementById('prq-0').value = '6';
+    document.getElementById('prq-1').value = '5';
+    saveReceive(poId);
+    convertReceiveToBill(st.purchaseReceives[0].id);
+  `, ctx);
+  const afterR2 = vm.runInContext('({ po: st.purchaseOrders[0], b2: st.bills[0] })', ctx);
+  assert.equal(afterR2.po.receivedStatus, 'Received');
+  assert.equal(afterR2.po.billedStatus, 'Billed');
+  assert.equal(afterR2.b2.subTotal, 765);
+  assert.equal(afterR2.b2.tax, 137.7);
+  assert.equal(afterR2.b2.total, 902.7);
+  assert.equal(+(afterR1.b1.total + afterR2.b2.total).toFixed(2), 1593);
+});
+
+test('19. Multi-item Sales Order (openNewSOModal/saveNewSO), edit & loadSOIntoPos', () => {
+  const { ctx } = createPosSandbox();
+  const mockMain = { innerHTML: '' };
+  ctx.__mockMain = mockMain;
+  vm.runInContext('renderOrdersPage(__mockMain);', ctx);
+  assert.ok(mockMain.innerHTML.includes('onclick="openNewSOModal()"'), 'SO button must wire to openNewSOModal()');
+
+  vm.runInContext(`
+    openNewSOModal();
+    document.getElementById('so-c').value = 'c1';
+    document.getElementById('ord-disc').value = '0';
+    addItemToOrderDraft('i1', 4);
+    addItemToOrderDraft('i2', 2);
+    updateOrderDraftLine(0, 'rate', '95'); // 4*95=380 + 2*118=236 -> sub=616, tax=110.88, tot=726.88
+    saveNewSO();
+  `, ctx);
+
+  const so = vm.runInContext('st.salesOrders[0]', ctx);
+  assert.equal(so.items.length, 2);
+  assert.equal(so.subTotal, 616);
+  assert.equal(so.tax, 110.88);
+  assert.equal(so.total, 726.88);
+
+  // Edit SO before invoicing & add 3rd item
+  vm.runInContext(`
+    openNewSOModal(st.salesOrders[0].id);
+    addItemToOrderDraft('i3', 10);
+    saveNewSO();
+  `, ctx);
+  assert.equal(vm.runInContext('st.salesOrders[0].items.length', ctx), 3);
+
+  // Put an item in the active POS tab first so loadSOIntoPos opens a fresh tab cleanly
+  vm.runInContext(`
+    addCartItem('i1', 1);
+    loadSOIntoPos(st.salesOrders[0].id);
+  `, ctx);
+  const res = vm.runInContext('({ tab: activePosTab(), tabCount: st.posTabs.length, status: st.salesOrders[0].status })', ctx);
+  assert.equal(res.status, 'Invoiced');
+  assert.equal(res.tabCount, 2);
+  assert.equal(res.tab.customerId, 'c1');
+  assert.equal(res.tab.items.length, 3);
+  assert.equal(res.tab.items[0].rate, 95);
+  assert.equal(res.tab.items[0].qty, 4);
+});
+
+test('20. Multi-item Direct Vendor Bill (openNewBillModal/saveManualBill) updates stock & atomic deltas', () => {
+  const { ctx } = createPosSandbox();
+  vm.runInContext(`
+    st.vendors.push({ id: 'v1', name: 'Supreme Distributors', gstin: '19ABCDE1234F1ZX', state: 'West Bengal', status: 'Active' });
+    openNewBillModal('v1');
+    document.getElementById('bl-v').value = 'v1';
+    document.getElementById('ord-disc').value = '5';
+    addItemToOrderDraft('i1', 10); // 10 * 80 = 800
+    addItemToOrderDraft('i2', 5);  // 5 * 100 = 500 -> gross 1300, -5% = 1235, 18% GST = 222.30, total = 1457.30
+    saveManualBill();
+  `, ctx);
+
+  const res = vm.runInContext('({ bill: st.bills[0], s1: getItem("i1").stock, s2: getItem("i2").stock, d1: pendingStockDeltas["i1"], d2: pendingStockDeltas["i2"] })', ctx);
+  assert.equal(res.bill.items.length, 2);
+  assert.equal(res.bill.discountPct, 5);
+  assert.equal(res.bill.subTotal, 1235);
+  assert.equal(res.bill.tax, 222.3);
+  assert.equal(res.bill.total, 1457.3);
+  assert.equal(res.bill.balance, 1457.3);
+  assert.equal(res.s1, 60);
+  assert.equal(res.s2, 25);
+  assert.equal(res.d1, 10);
+  assert.equal(res.d2, 5);
+});

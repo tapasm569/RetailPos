@@ -931,18 +931,347 @@ function recordCustomerDuePayment(cid) {
   closeModal(); render(hints); toast(`Recorded ${fmt(amt)} payment`, 'ok');
 }
 
+let _orderDraft = null;
+
+function calcOrderDraftTotals(lines, discountPct = 0) {
+  const dp = Math.min(100, Math.max(0, parseFloat(discountPct) || 0));
+  let subTotal = 0, taxSum = 0, totalQty = 0, grossSum = 0;
+  const clean = [];
+  (lines || []).forEach(l => {
+    const qty = Math.max(0, +(parseFloat(l.qty) || 0).toFixed(3));
+    const rate = Math.max(0, +(parseFloat(l.rate) || 0).toFixed(2));
+    const taxRate = Math.min(100, Math.max(0, +(parseFloat(l.taxRate) || 0).toFixed(2)));
+    const gross = qty * rate;
+    const lineSub = gross * (1 - dp / 100);
+    const lineTax = lineSub * (taxRate / 100);
+    grossSum += gross;
+    subTotal += lineSub;
+    taxSum += lineTax;
+    totalQty += qty;
+    clean.push({
+      itemId: l.itemId,
+      name: l.name,
+      sku: l.sku || '',
+      hsn: l.hsn || '',
+      unit: l.unit || 'PCS',
+      qty,
+      rate,
+      taxRate,
+      lineSub: +lineSub.toFixed(2),
+      lineTax: +lineTax.toFixed(2),
+      lineTotal: +(lineSub + lineTax).toFixed(2)
+    });
+  });
+  grossSum = +grossSum.toFixed(2);
+  subTotal = +subTotal.toFixed(2);
+  taxSum = +taxSum.toFixed(2);
+  const discAmt = +(grossSum - subTotal).toFixed(2);
+  const total = +(subTotal + taxSum).toFixed(2);
+  return { items: clean, discountPct: dp, discAmt, subTotal, tax: taxSum, total, totalQty: +totalQty.toFixed(3) };
+}
+
+function renderOrderPickerOptions() {
+  if (!_orderDraft) return;
+  const sel = document.getElementById('ord-item-pick');
+  if (!sel) return;
+  const q = (document.getElementById('ord-item-search')?.value || '').trim().toLowerCase();
+  const isBuy = _orderDraft.kind === 'po' || _orderDraft.kind === 'bill';
+  const active = (st.items || []).filter(i => i && !i.deleted && i.status !== 'Inactive');
+  const filtered = q
+    ? active.filter(i =>
+        String(i.name || '').toLowerCase().includes(q) ||
+        String(i.sku || '').toLowerCase().includes(q) ||
+        String(i.barcode || '').toLowerCase().includes(q)
+      )
+    : active;
+  if (!filtered.length) {
+    sel.innerHTML = '<option value="">No matching items</option>';
+    return;
+  }
+  sel.innerHTML = filtered.slice(0, 200).map(i => {
+    const rate = isBuy ? Number(i.purchaseRate || 0) : Number(i.sellingRate || 0);
+    const skuTag = i.sku ? ` [${esc(i.sku)}]` : '';
+    return `<option value="${esc(i.id)}">${esc(i.name)}${skuTag} — Stock: ${i.stock} ${esc(i.unit || 'PCS')} — ${isBuy ? 'Buy' : 'Sell'} ${fmt(rate)}</option>`;
+  }).join('');
+}
+
+function handleOrderSearchKey(ev) {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    addSelectedItemToOrderDraft();
+  }
+}
+
+function addItemToOrderDraft(itemId, customQty = 1) {
+  if (!_orderDraft) return false;
+  const it = getItem(itemId);
+  if (!it) return false;
+  const isBuy = _orderDraft.kind === 'po' || _orderDraft.kind === 'bill';
+  const addQty = Math.max(0.01, +(parseFloat(customQty) || 1).toFixed(3));
+  const existing = _orderDraft.lines.find(l => l.itemId === it.id);
+  if (existing) {
+    existing.qty = +(Number(existing.qty || 0) + addQty).toFixed(3);
+  } else {
+    _orderDraft.lines.push({
+      itemId: it.id,
+      name: it.name,
+      sku: it.sku || '',
+      hsn: it.hsn || '',
+      unit: it.unit || 'PCS',
+      qty: addQty,
+      rate: isBuy ? Number(it.purchaseRate || 0) : Number(it.sellingRate || 0),
+      taxRate: Number(it.taxRate || 0)
+    });
+  }
+  renderOrderDraftLines();
+  return true;
+}
+
+function addSelectedItemToOrderDraft() {
+  const itemId = document.getElementById('ord-item-pick')?.value;
+  if (!itemId) return toast('Select an item first', 'err');
+  const qtyEl = document.getElementById('ord-add-qty');
+  const qtyVal = parseFloat(qtyEl?.value);
+  const addQty = Number.isFinite(qtyVal) && qtyVal > 0 ? qtyVal : 1;
+  if (addItemToOrderDraft(itemId, addQty)) {
+    if (qtyEl) qtyEl.value = '1';
+    const searchEl = document.getElementById('ord-item-search');
+    if (searchEl && searchEl.value) {
+      searchEl.value = '';
+      renderOrderPickerOptions();
+    }
+  }
+}
+
+function addAllLowStockToPoDraft() {
+  if (!_orderDraft || (_orderDraft.kind !== 'po' && _orderDraft.kind !== 'bill')) return;
+  const lowItems = (st.items || []).filter(i => i && !i.deleted && i.status !== 'Inactive' && Number(i.stock || 0) <= Number(i.reorder || 0));
+  if (!lowItems.length) return toast('No low-stock items found right now', 'warn');
+  let addedCount = 0;
+  lowItems.forEach(it => {
+    if (_orderDraft.lines.some(l => l.itemId === it.id)) return;
+    const target = Math.max(1, Number(it.reorder || 5) * 2);
+    const need = Math.max(1, +(target - Math.max(0, Number(it.stock || 0))).toFixed(2));
+    _orderDraft.lines.push({
+      itemId: it.id,
+      name: it.name,
+      sku: it.sku || '',
+      hsn: it.hsn || '',
+      unit: it.unit || 'PCS',
+      qty: need,
+      rate: Number(it.purchaseRate || 0),
+      taxRate: Number(it.taxRate || 0)
+    });
+    addedCount++;
+  });
+  renderOrderDraftLines();
+  toast(addedCount ? `Added ${addedCount} low-stock item(s)` : 'All low-stock items are already in the list', 'ok');
+}
+
+function updateOrderDraftDiscount(val) {
+  if (!_orderDraft) return;
+  const num = parseFloat(val);
+  _orderDraft.discountPct = Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0;
+  const calc = calcOrderDraftTotals(_orderDraft.lines, _orderDraft.discountPct);
+  calc.items.forEach((l, idx) => {
+    const el = document.getElementById(`ord-ltot-${idx}`);
+    if (el) el.textContent = fmt(l.lineTotal);
+  });
+  updateOrderDraftSummary(calc);
+}
+
+function updateOrderDraftLine(idx, field, val) {
+  if (!_orderDraft || !_orderDraft.lines[idx]) return;
+  const line = _orderDraft.lines[idx];
+  const num = parseFloat(val);
+  if (field === 'qty') line.qty = Number.isFinite(num) ? Math.max(0, num) : 0;
+  else if (field === 'rate') line.rate = Number.isFinite(num) ? Math.max(0, num) : 0;
+  else if (field === 'taxRate') line.taxRate = Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0;
+  const calc = calcOrderDraftTotals(_orderDraft.lines, _orderDraft.discountPct);
+  const rowTotEl = document.getElementById(`ord-ltot-${idx}`);
+  if (rowTotEl && calc.items[idx]) rowTotEl.textContent = fmt(calc.items[idx].lineTotal);
+  updateOrderDraftSummary(calc);
+}
+
+function removeOrderDraftLine(idx) {
+  if (!_orderDraft) return;
+  _orderDraft.lines.splice(idx, 1);
+  renderOrderDraftLines();
+}
+
+function updateOrderDraftSummary(calc = null) {
+  const sumEl = document.getElementById('ord-draft-summary');
+  if (!sumEl || !_orderDraft) return;
+  const c = calc || calcOrderDraftTotals(_orderDraft.lines, _orderDraft.discountPct);
+  sumEl.innerHTML = `
+    <span>Items: <b>${_orderDraft.lines.length}</b></span>
+    <span>Total Qty: <b>${c.totalQty}</b></span>
+    ${c.discAmt > 0 ? `<span>Disc (${c.discountPct}%): <b style="color:var(--green)">-${fmt(c.discAmt)}</b></span>` : ''}
+    <span>Taxable: <b>${fmt(c.subTotal)}</b></span>
+    <span>GST: <b>${fmt(c.tax)}</b></span>
+    <span style="color:var(--blue);font-size:13.5px">Grand Total: <b>${fmt(c.total)}</b></span>
+  `;
+}
+
+function renderOrderDraftLines() {
+  const tbody = document.getElementById('ord-lines-body');
+  if (!tbody || !_orderDraft) return;
+  const isBuy = _orderDraft.kind === 'po' || _orderDraft.kind === 'bill';
+  if (!_orderDraft.lines.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-box" style="padding:18px">No items added yet. Search or pick an item above and click <b>+ Add Item</b>.</td></tr>`;
+    updateOrderDraftSummary();
+    return;
+  }
+  const calc = calcOrderDraftTotals(_orderDraft.lines, _orderDraft.discountPct);
+  tbody.innerHTML = _orderDraft.lines.map((l, idx) => {
+    const it = getItem(l.itemId);
+    const meta = [l.hsn ? `HSN ${esc(l.hsn)}` : '', it ? `Stock: ${it.stock} ${esc(it.unit || 'PCS')}` : ''].filter(Boolean).join(' · ');
+    return `
+      <tr>
+        <td style="color:var(--muted);font-size:11.5px">${idx + 1}</td>
+        <td>
+          <div style="font-weight:600;font-size:12.5px">${esc(l.name)}</div>
+          ${meta ? `<div style="font-size:11px;color:var(--muted)">${meta}</div>` : ''}
+        </td>
+        <td><input type="number" min="0.01" step="any" value="${l.qty}" style="width:68px;padding:4px 6px" oninput="updateOrderDraftLine(${idx},'qty',this.value)"></td>
+        <td><input type="number" min="0" step="0.01" value="${l.rate}" style="width:82px;padding:4px 6px" title="${isBuy ? 'Purchase Rate' : 'Selling Rate'}" oninput="updateOrderDraftLine(${idx},'rate',this.value)"></td>
+        <td><input type="number" min="0" max="100" step="0.1" value="${l.taxRate}" style="width:58px;padding:4px 6px" oninput="updateOrderDraftLine(${idx},'taxRate',this.value)"></td>
+        <td id="ord-ltot-${idx}" class="tr-r" style="font-weight:600;white-space:nowrap">${fmt(calc.items[idx]?.lineTotal || 0)}</td>
+        <td class="tr-r"><button type="button" class="btn-red" style="padding:2px 7px;font-size:12px" title="Remove item" onclick="removeOrderDraftLine(${idx})">&times;</button></td>
+      </tr>
+    `;
+  }).join('');
+  updateOrderDraftSummary(calc);
+}
+
+function buildMultiOrderModalBody(kind, partyLabel, partySelectId, partyOptionsHtml, discVal, noteVal) {
+  const isBuy = kind === 'po' || kind === 'bill';
+  const notePh = kind === 'bill'
+    ? 'e.g. Supplier invoice no., transport details'
+    : (kind === 'po' ? 'e.g. Transport details, urgent delivery' : 'e.g. Site delivery address, plumber ref');
+  return `
+    <div class="fg-2">
+      <div class="fg"><label>${partyLabel}</label><select id="${partySelectId}">${partyOptionsHtml}</select></div>
+      <div class="fg"><label>Discount % (0 - 100)</label><input id="ord-disc" type="number" min="0" max="100" step="0.1" value="${Number(discVal || 0)}" oninput="updateOrderDraftDiscount(this.value)"></div>
+    </div>
+    <div class="fg" style="margin-top:4px">
+      <label>Add Items (Search by Name, SKU, or Barcode)</label>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <input id="ord-item-search" placeholder="Search name / SKU..." style="width:170px;flex:0 1 170px" oninput="renderOrderPickerOptions()" onkeydown="handleOrderSearchKey(event)">
+        <select id="ord-item-pick" style="flex:1;min-width:190px"></select>
+        <input id="ord-add-qty" type="number" min="0.01" step="any" value="1" title="Qty to add" style="width:62px" onkeydown="handleOrderSearchKey(event)">
+        <button type="button" class="btn-blue" style="padding:6px 11px;white-space:nowrap" onclick="addSelectedItemToOrderDraft()">+ Add Item</button>
+        ${isBuy ? `<button type="button" class="btn-line" style="padding:6px 10px;white-space:nowrap" title="Add all items at or below reorder level" onclick="addAllLowStockToPoDraft()">&#9889; Add Low Stock</button>` : ''}
+      </div>
+    </div>
+    <div style="max-height:245px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;margin-top:6px">
+      <table class="o-tbl" style="margin:0">
+        <thead>
+          <tr>
+            <th style="width:28px">#</th>
+            <th>Item</th>
+            <th style="width:76px">Qty</th>
+            <th style="width:90px">${isBuy ? 'Buy Rate' : 'Sell Rate'}</th>
+            <th style="width:66px">GST %</th>
+            <th class="tr-r" style="width:94px">Amount</th>
+            <th style="width:36px"></th>
+          </tr>
+        </thead>
+        <tbody id="ord-lines-body"></tbody>
+      </table>
+    </div>
+    <div id="ord-draft-summary" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:var(--bg-sub);border:1px solid var(--border);border-radius:6px;padding:8px 12px;font-size:12.5px"></div>
+    <div class="fg">
+      <label>${kind === 'bill' ? 'Supplier Invoice / Notes (Optional)' : 'Order Notes (Optional)'}</label>
+      <input id="ord-note" value="${esc(noteVal || '')}" placeholder="${notePh}">
+    </div>
+  `;
+}
+
 function renderOrdersPage(main) {
-  main.innerHTML = `<div class="o-hdr"><div class="o-title">Sales Orders (${st.salesOrders.length})</div><button class="btn-blue" onclick="openNewSOModal()">+ New Sales Order</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>Order#</th><th>Date</th><th>Customer</th><th>Status</th><th class="tr-r">Items</th><th class="tr-r">Action</th></tr></thead><tbody>${st.salesOrders.map(o=>`<tr><td><b>${o.id}</b></td><td>${o.date}</td><td>${esc(getCust(o.customerId).name)}</td><td><span class="pill ${o.status.toLowerCase()}">${o.status}</span></td><td class="tr-r">${o.items.reduce((s,x)=>s+x.qty,0)}</td><td class="tr-r">${o.status!=='Invoiced'?`<button class="btn-blue" style="padding:3px 8px;font-size:11px" onclick="loadSOIntoPos('${o.id}')">Convert to POS Bill</button>`:'Invoiced'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty-box">No sales orders yet.</td></tr>'}</tbody></table></div>`;
+  main.innerHTML = `<div class="o-hdr"><div class="o-title">Sales Orders (${st.salesOrders.length})</div><button class="btn-blue" onclick="openNewSOModal()">+ New Sales Order</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>Order#</th><th>Date</th><th>Customer</th><th>Status</th><th class="tr-r">Items</th><th class="tr-r">Total</th><th class="tr-r">Action</th></tr></thead><tbody>${st.salesOrders.map(o => {
+    const qtySum = +(o.items || []).reduce((s, x) => s + (Number(x.qty) || 0), 0).toFixed(2);
+    const totTxt = o.total !== undefined ? fmt(o.total) : '-';
+    return `<tr><td><b>${esc(o.id)}</b></td><td>${esc(o.date)}</td><td>${esc(getCust(o.customerId).name)}</td><td><span class="pill ${String(o.status || '').toLowerCase()}">${esc(o.status)}</span></td><td class="tr-r">${qtySum}</td><td class="tr-r">${totTxt}</td><td class="tr-r" style="white-space:nowrap">${o.status !== 'Invoiced' ? `<button class="btn-line" style="padding:3px 7px;font-size:11px" onclick="openNewSOModal('${esc(o.id)}')">Edit</button> <button class="btn-blue" style="padding:3px 8px;font-size:11px" onclick="loadSOIntoPos('${esc(o.id)}')">Convert to POS Bill</button>` : 'Invoiced'}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="empty-box">No sales orders yet.</td></tr>'}</tbody></table></div>`;
 }
-function openNewSOModal() {
+
+function openNewSOModal(editSoId = null) {
   if (!st.items.length) return toast('Add items first', 'err');
-  openModal('New Sales Order', `<div class="fg-2"><div class="fg"><label>Customer</label><select id="so-c">${st.customers.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div><div class="fg"><label>Item</label><select id="so-i">${st.items.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></div><div class="fg"><label>Quantity</label><input id="so-q" type="number" min="1" value="1"></div><div class="fg"><label>Note</label><input id="so-n"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveNewSO()">Create Order</button>`);
+  const existing = editSoId ? (st.salesOrders || []).find(x => x.id === editSoId) : null;
+  const custList = (st.customers || []).filter(c => !c.deleted);
+  const custOpts = custList.map(c => `<option value="${esc(c.id)}" ${existing && existing.customerId === c.id ? 'selected' : ''}>${esc(c.name)}${c.phone ? ' (' + esc(c.phone) + ')' : ''}</option>`).join('');
+  _orderDraft = {
+    kind: 'so',
+    editId: existing ? existing.id : null,
+    discountPct: Number(existing?.discountPct || 0),
+    lines: existing && Array.isArray(existing.items)
+      ? existing.items.map(l => {
+          const it = getItem(l.itemId);
+          return {
+            itemId: l.itemId,
+            name: l.name || it?.name || l.itemId,
+            sku: l.sku || it?.sku || '',
+            hsn: l.hsn || it?.hsn || '',
+            unit: l.unit || it?.unit || 'PCS',
+            qty: Number(l.qty || 1),
+            rate: l.rate !== undefined ? Number(l.rate) : Number(it?.sellingRate || 0),
+            taxRate: l.taxRate !== undefined ? Number(l.taxRate) : Number(it?.taxRate || 0)
+          };
+        })
+      : []
+  };
+  openModal(
+    existing ? `Edit Sales Order — ${existing.id}` : 'New Sales Order',
+    buildMultiOrderModalBody('so', 'Customer', 'so-c', custOpts, _orderDraft.discountPct, existing?.note || ''),
+    `<button type="button" class="btn-line" onclick="closeModal()">Cancel</button><button type="button" class="btn-blue" onclick="saveNewSO()">${existing ? 'Update Order' : 'Create Order'}</button>`,
+    true
+  );
+  renderOrderPickerOptions();
+  renderOrderDraftLines();
 }
+
 function saveNewSO() {
-  const id = genDocId('SO-');
-  const qty = Math.max(1, parseFloat(document.getElementById('so-q').value) || 1);
-  st.salesOrders.unshift({ id, date: todayStr(), customerId: document.getElementById('so-c').value, status: 'Confirmed', note: document.getElementById('so-n').value, items: [{ itemId: document.getElementById('so-i').value, qty }] });
-  closeModal(); goOffice('orders'); render([['salesOrders', id]]); toast(`Sales Order ${id} created`, 'ok');
+  if (!_orderDraft || _orderDraft.kind !== 'so') return;
+  const customerId = document.getElementById('so-c')?.value;
+  if (!customerId) return toast('Select a customer', 'err');
+  if (!_orderDraft.lines.length) return toast('Add at least one item to the Sales Order', 'err');
+  for (const l of _orderDraft.lines) {
+    if (!(parseFloat(l.qty) > 0)) return toast(`Quantity must be greater than 0 for "${l.name}"`, 'err');
+    if (parseFloat(l.rate) < 0) return toast(`Rate cannot be negative for "${l.name}"`, 'err');
+  }
+  const discInp = document.getElementById('ord-disc');
+  const dp = Math.min(100, Math.max(0, parseFloat(discInp ? discInp.value : _orderDraft.discountPct) || 0));
+  const calc = calcOrderDraftTotals(_orderDraft.lines, dp);
+  const note = (document.getElementById('ord-note')?.value || '').trim();
+  const itemsPayload = calc.items.map(l => ({
+    itemId: l.itemId, name: l.name, sku: l.sku, hsn: l.hsn, unit: l.unit,
+    qty: l.qty, rate: l.rate, taxRate: l.taxRate
+  }));
+  let id = _orderDraft.editId;
+  if (id) {
+    const so = (st.salesOrders || []).find(x => x.id === id);
+    if (!so) return toast('Sales Order not found', 'err');
+    so.customerId = customerId;
+    so.note = note;
+    so.discountPct = calc.discountPct;
+    so.items = itemsPayload;
+    so.subTotal = calc.subTotal;
+    so.tax = calc.tax;
+    so.total = calc.total;
+  } else {
+    id = genDocId('SO-');
+    st.salesOrders.unshift({
+      id, date: todayStr(), dateISO: todayISO(), customerId,
+      status: 'Confirmed', note, discountPct: calc.discountPct,
+      items: itemsPayload, subTotal: calc.subTotal, tax: calc.tax, total: calc.total
+    });
+  }
+  _orderDraft = null;
+  closeModal();
+  goOffice('orders');
+  render([['salesOrders', id]]);
+  toast(`Sales Order ${id} saved (${itemsPayload.length} item${itemsPayload.length === 1 ? '' : 's'}, ${fmt(calc.total)})`, 'ok');
 }
 
 function renderInvoicesPage(main) {
@@ -1041,7 +1370,13 @@ function renderVendorsPage(main) {
   const payable = vendorPayable(cur.id);
   main.innerHTML = `<div class="md-split"><div class="md-list"><div class="md-list-h"><span>All Vendors</span><button class="btn-blue" style="padding:3px 8px" onclick="openVendorModal()">+</button></div><div class="md-scroll">${st.vendors.map(v=>`<div class="md-row ${v.id===cur.id?'sel':''}" onclick="st.selectedVendorId='${v.id}';render()"><div style="font-weight:500;color:var(--blue)">${esc(v.name)}</div><div style="font-size:11.5px;color:var(--muted)">Payable: ${fmtRs(vendorPayable(v.id))}</div></div>`).join('')}</div></div><div class="md-detail"><div class="o-hdr"><div class="o-title">${esc(cur.name)}</div><div style="display:flex;gap:7px"><button class="btn-line" onclick="openVendorModal('${cur.id}')">Edit</button><button class="btn-blue" onclick="openNewPOModal('${cur.id}')">+ PO</button><button class="btn-line" onclick="openNewBillModal('${cur.id}')">+ Bill</button></div></div><div class="cust-2col"><div class="cust-c1"><b>${esc(cur.name)}</b><div style="color:var(--muted);font-size:12px;margin-top:4px">${esc(cur.phone)} • ${esc(cur.email)}</div><div style="font-size:12px;margin-top:8px">GSTIN: <b>${esc(cur.gstin||'Unregistered')}</b> • State: ${esc(cur.state)}</div></div><div class="cust-c2"><b>Payables:</b> <span style="color:var(--red);font-weight:700">${fmtRs(payable)}</span></div></div></div></div>`;
 }
-function renderPurchaseOrdersPage(main) { const rows = st.poFilter === 'All' ? st.purchaseOrders : st.purchaseOrders.filter(p => p.status === st.poFilter); main.innerHTML = `<div class="o-hdr"><div class="o-title">Purchase Orders (${rows.length})</div><button class="btn-blue" onclick="openNewPOModal()">+ New Purchase Order</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>DATE</th><th>PO#</th><th>VENDOR</th><th>STATUS</th><th>RECEIVED</th><th>BILLED</th><th class="tr-r">AMOUNT</th><th class="tr-r">ACTIONS</th></tr></thead><tbody>${rows.map(po=>`<tr><td>${po.date}</td><td>${po.id}</td><td>${esc(getVendor(po.vendorId).name)}</td><td>${po.status}</td><td>${po.receivedStatus}</td><td>${po.billedStatus}</td><td class="tr-r"><b>${fmt(po.total)}</b></td><td class="tr-r">${po.status==='Draft'?`<button class="btn-blue" style="padding:3px 7px;font-size:11px" onclick="issuePO('${po.id}')">Issue</button>`:''} ${po.status==='Issued'&&po.receivedStatus!=='Received'?`<button class="btn-green" style="padding:3px 7px;font-size:11px" onclick="openNewReceiveModal('${po.id}')">Receive</button>`:''} ${po.status==='Issued'&&po.billedStatus!=='Billed'?`<button class="btn-line" style="padding:3px 7px;font-size:11px" onclick="convertPOToBill('${po.id}')">Bill</button>`:''}</td></tr>`).join('') || '<tr><td colspan="8" class="empty-box">No purchase orders yet.</td></tr>'}</tbody></table></div>`; }
+function renderPurchaseOrdersPage(main) {
+  const rows = st.poFilter === 'All' ? st.purchaseOrders : st.purchaseOrders.filter(p => p.status === st.poFilter);
+  main.innerHTML = `<div class="o-hdr"><div class="o-title">Purchase Orders (${rows.length})</div><button class="btn-blue" onclick="openNewPOModal()">+ New Purchase Order</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>DATE</th><th>PO#</th><th>VENDOR</th><th>STATUS</th><th>RECEIVED</th><th>BILLED</th><th class="tr-r">AMOUNT</th><th class="tr-r">ACTIONS</th></tr></thead><tbody>${rows.map(po => {
+    const canEdit = po.status !== 'Void' && po.receivedStatus === 'Not Received' && po.billedStatus === 'Not Billed';
+    return `<tr><td>${esc(po.date)}</td><td>${esc(po.id)}</td><td>${esc(getVendor(po.vendorId).name)}</td><td>${esc(po.status)}</td><td>${esc(po.receivedStatus)}</td><td>${esc(po.billedStatus)}</td><td class="tr-r"><b>${fmt(po.total)}</b></td><td class="tr-r" style="white-space:nowrap">${canEdit ? `<button class="btn-line" style="padding:3px 7px;font-size:11px" onclick="openNewPOModal(null,'${esc(po.id)}')">Edit</button> ` : ''}${po.status === 'Draft' ? `<button class="btn-blue" style="padding:3px 7px;font-size:11px" onclick="issuePO('${esc(po.id)}')">Issue</button> ` : ''}${po.status === 'Issued' && po.receivedStatus !== 'Received' ? `<button class="btn-green" style="padding:3px 7px;font-size:11px" onclick="openNewReceiveModal('${esc(po.id)}')">Receive</button> ` : ''}${po.status === 'Issued' && po.billedStatus !== 'Billed' ? `<button class="btn-line" style="padding:3px 7px;font-size:11px" onclick="convertPOToBill('${esc(po.id)}')">Bill</button>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="empty-box">No purchase orders yet.</td></tr>'}</tbody></table></div>`;
+}
 function renderPurchaseReceivesPage(main) { main.innerHTML = `<div class="o-hdr"><div class="o-title">Purchase Receives (${st.purchaseReceives.length})</div><button class="btn-blue" onclick="openNewReceiveModal()">+ New Receive</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>DATE</th><th>RECEIVE#</th><th>PO#</th><th>VENDOR</th><th>BILLED</th><th class="tr-r">QTY</th><th class="tr-r">ACTION</th></tr></thead><tbody>${st.purchaseReceives.map(pr=>{const po=st.purchaseOrders.find(x=>x.id===pr.poId);const isBilled=pr.billed||(po&&po.billedStatus==='Billed');return`<tr><td>${pr.date}</td><td>${pr.id}</td><td>${pr.poId}</td><td>${esc(getVendor(pr.vendorId).name)}</td><td>${isBilled?'Billed':'Not Billed'}</td><td class="tr-r">${pr.totalQty}</td><td class="tr-r">${!isBilled?`<button class="btn-blue" style="padding:3px 8px;font-size:11px" onclick="convertReceiveToBill('${pr.id}')">Convert to Bill</button>`:'Billed'}</td></tr>`;}).join('') || '<tr><td colspan="7" class="empty-box">No purchase receives yet.</td></tr>'}</tbody></table></div>`; }
 function renderBillsPage(main) { const rows = st.billFilter === 'All' ? st.bills : st.bills.filter(b => b.status === st.billFilter); main.innerHTML = `<div class="o-hdr"><div class="o-title">Bills (${rows.length})</div><button class="btn-blue" onclick="openNewBillModal()">+ New Bill</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>DATE</th><th>BILL#</th><th>VENDOR</th><th>STATUS</th><th class="tr-r">AMOUNT</th><th class="tr-r">BALANCE</th><th class="tr-r">ACTION</th></tr></thead><tbody>${rows.map(b=>`<tr><td>${b.date}</td><td>${b.id}</td><td>${esc(getVendor(b.vendorId).name)}</td><td>${b.status}</td><td class="tr-r">${fmt(b.total)}</td><td class="tr-r">${fmt(b.balance)}</td><td class="tr-r">${b.balance>0?`<button class="btn-green" style="padding:3px 7px;font-size:11px" onclick="openRecordPaymentMadeModal('${b.vendorId}','${b.id}')">Pay</button>`:'Paid'}</td></tr>`).join('') || '<tr><td colspan="7" class="empty-box">No bills yet.</td></tr>'}</tbody></table></div>`; }
 function renderPaymentsMadePage(main) { main.innerHTML = `<div class="o-hdr"><div class="o-title">Payments Made (${st.paymentsMade.length})</div><button class="btn-blue" onclick="openRecordPaymentMadeModal()">+ Record Payment</button></div><div class="o-scroll"><table class="o-tbl"><thead><tr><th>DATE</th><th>PAYMENT#</th><th>VENDOR</th><th>MODE</th><th class="tr-r">AMOUNT</th></tr></thead><tbody>${st.paymentsMade.map(p=>`<tr><td>${p.date}</td><td>${p.id}</td><td>${esc(getVendor(p.vendorId).name)}</td><td>${p.mode}</td><td class="tr-r"><b>${fmt(p.amount)}</b></td></tr>`).join('') || '<tr><td colspan="5" class="empty-box">No payments made yet.</td></tr>'}</tbody></table></div>`; }
@@ -1050,18 +1385,238 @@ function renderVendorCreditsPage(main) { main.innerHTML = `<div class="o-hdr"><d
 function openVendorModal(editId = null) { const v = editId ? getVendor(editId) : { name:'', company:'', contact:'', email:'', phone:'', gstin:'', state:st.store.state, address:'', terms:'Net 15' }; openModal(editId?'Edit Vendor':'New Vendor', `<div class="fg-2"><div class="fg s2"><label>GSTIN</label><div style="display:flex;gap:6px"><input id="vm-g" value="${esc(v.gstin)}" maxlength="15" style="flex:1;text-transform:uppercase"><button type="button" class="btn-blue" onclick="fetchGstinDetails('vm-g','vm')">Get Details</button></div><div id="gst-fetch-status" style="font-size:11.5px;margin-top:2px"></div></div><div class="fg"><label>Vendor Name *</label><input id="vm-n" value="${esc(v.name)}"></div><div class="fg"><label>Company</label><input id="vm-co" value="${esc(v.company)}"></div><div class="fg"><label>Phone</label><input id="vm-ph" value="${esc(v.phone)}"></div><div class="fg"><label>Email</label><input id="vm-em" value="${esc(v.email)}"></div><div class="fg"><label>State</label><select id="vm-st">${stateOptionsHtml(v.state || st.store.state)}</select></div><div class="fg s2"><label>Address</label><textarea id="vm-ad" rows="2">${esc(v.address)}</textarea></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveVendorModal('${editId||''}')">Save</button>`); }
 function saveVendorModal(editId) { const name = document.getElementById('vm-n').value.trim(); if (!name) return toast('Vendor name required', 'err'); const vgstin = document.getElementById('vm-g').value.trim().toUpperCase(); if (vgstin && vgstin !== '00AAAAA0000A1ZT' && !validateGstinChecksum(vgstin)) return toast('Invalid 15-digit Vendor GSTIN (check format & check digit)', 'err'); const d = { name, company:document.getElementById('vm-co').value.trim(), contact:'', phone:document.getElementById('vm-ph').value.trim(), email:document.getElementById('vm-em').value.trim(), gstin:document.getElementById('vm-g').value.trim().toUpperCase(), state:document.getElementById('vm-st').value, terms:'Net 15', address:document.getElementById('vm-ad').value.trim() }; let id = editId; if (editId) Object.assign(getVendor(editId), d); else { id = genDocId('VND-'); st.vendors.unshift({ id, status:'Active', unusedCredits:0, comments:[], timeline:[], ...d }); st.selectedVendorId = id; } closeModal(); render([['vendors', id]]); }
 
-let draftPOLines = [];
-function openNewPOModal(presetVendorId = null) { const av = st.vendors.filter(v => v.status === 'Active'); if (!av.length) return toast('Add a Vendor first', 'err'); if (!st.items.length) return toast('Add Items first', 'err'); draftPOLines = [{ itemId: st.items[0].id, qty: 10, rate: st.items[0].purchaseRate, taxRate: st.items[0].taxRate }]; openModal('New Purchase Order', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="po-v">${av.map(v=>`<option value="${v.id}" ${v.id===presetVendorId?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Discount %</label><input id="po-disc" type="number" min="0" max="100" value="0" oninput="renderDraftPOLines()"></div></div><div id="po-lines-host"></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveNewPO('Issued')">Save &amp; Issue</button>`, true); renderDraftPOLines(); }
-function updPOLine(i, f, v) { if (f === 'itemId') { const it = getItem(v); draftPOLines[i].itemId = v; draftPOLines[i].rate = it.purchaseRate; draftPOLines[i].taxRate = it.taxRate; } else draftPOLines[i][f] = Math.max(0, parseFloat(v) || 0); renderDraftPOLines(); }
-function renderDraftPOLines() { const dp = Math.min(100, Math.max(0, parseFloat(document.getElementById('po-disc')?.value) || 0)); let sub = 0, tax = 0; const rows = draftPOLines.map((l, i) => { const s = l.qty * l.rate * (1 - dp / 100), t = s * (l.taxRate / 100); sub += s; tax += t; return `<tr><td><select onchange="updPOLine(${i},'itemId',this.value)" style="width:100%">${st.items.map(it=>`<option value="${it.id}" ${it.id===l.itemId?'selected':''}>${esc(it.name.slice(0,36))}</option>`).join('')}</select></td><td><input type="number" min="1" value="${l.qty}" style="width:64px" onchange="updPOLine(${i},'qty',this.value)"></td><td><input type="number" min="0" step="0.01" value="${l.rate}" style="width:82px" onchange="updPOLine(${i},'rate',this.value)"></td><td>${l.taxRate}%</td><td class="tr-r"><b>${fmt(s+t)}</b></td><td></td></tr>`; }).join(''); document.getElementById('po-lines-host').innerHTML = `<table class="o-tbl" style="border:1px solid var(--border)"><thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th>GST</th><th class="tr-r">Total</th><th></th></tr></thead><tbody>${rows}</tbody></table><div style="text-align:right;margin-top:6px">Total: <b>${fmt(sub+tax)}</b></div>`; }
-function saveNewPO(status) { const vendorId = document.getElementById('po-v').value, dp = Math.min(100, Math.max(0, parseFloat(document.getElementById('po-disc').value) || 0)); let sub = 0, tax = 0; const items = draftPOLines.map(l => { const it = getItem(l.itemId), s = l.qty * l.rate * (1 - dp / 100), t = s * (l.taxRate / 100); sub += s; tax += t; return { itemId: it.id, name: it.name, sku: it.sku, qty: l.qty, receivedQty: 0, rate: l.rate, taxRate: l.taxRate }; }); const id = genDocId('PO-'), total = +(sub + tax).toFixed(2); st.purchaseOrders.unshift({ id, date: todayStr(), vendorId, status, receivedStatus: 'Not Received', billedStatus: 'Not Billed', discountPct: dp, items, subTotal: +sub.toFixed(2), tax: +tax.toFixed(2), total }); closeModal(); goOffice('purchaseorders'); render([['purchaseOrders', id]]); }
+function openNewPOModal(presetVendorId = null, editPoId = null) {
+  const av = (st.vendors || []).filter(v => !v.deleted && v.status === 'Active');
+  if (!av.length) return toast('Add a Vendor first', 'err');
+  if (!st.items.length) return toast('Add Items first', 'err');
+  const existing = editPoId ? (st.purchaseOrders || []).find(x => x.id === editPoId) : null;
+  const selVendorId = existing ? existing.vendorId : (presetVendorId || av[0].id);
+  const vendorOpts = av.map(v => `<option value="${esc(v.id)}" ${v.id === selVendorId ? 'selected' : ''}>${esc(v.name)}${v.gstin ? ' (' + esc(v.gstin) + ')' : ''}</option>`).join('');
+  _orderDraft = {
+    kind: 'po',
+    editId: existing ? existing.id : null,
+    discountPct: Number(existing?.discountPct || 0),
+    lines: existing && Array.isArray(existing.items)
+      ? existing.items.map(l => {
+          const it = getItem(l.itemId);
+          return {
+            itemId: l.itemId,
+            name: l.name || it?.name || l.itemId,
+            sku: l.sku || it?.sku || '',
+            hsn: l.hsn || it?.hsn || '',
+            unit: l.unit || it?.unit || 'PCS',
+            qty: Number(l.qty || 1),
+            rate: l.rate !== undefined ? Number(l.rate) : Number(it?.purchaseRate || 0),
+            taxRate: l.taxRate !== undefined ? Number(l.taxRate) : Number(it?.taxRate || 0)
+          };
+        })
+      : []
+  };
+  const foot = existing
+    ? `<button type="button" class="btn-line" onclick="closeModal()">Cancel</button><button type="button" class="btn-blue" onclick="saveNewPO('${esc(existing.status || 'Issued')}')">Update PO</button>`
+    : `<button type="button" class="btn-line" onclick="closeModal()">Cancel</button><button type="button" class="btn-line" onclick="saveNewPO('Draft')">Save Draft</button><button type="button" class="btn-blue" onclick="saveNewPO('Issued')">Save &amp; Issue</button>`;
+  openModal(
+    existing ? `Edit Purchase Order — ${existing.id}` : 'New Purchase Order',
+    buildMultiOrderModalBody('po', 'Vendor', 'po-v', vendorOpts, _orderDraft.discountPct, existing?.note || ''),
+    foot,
+    true
+  );
+  renderOrderPickerOptions();
+  renderOrderDraftLines();
+}
+
+function saveNewPO(status = 'Issued') {
+  if (!_orderDraft || _orderDraft.kind !== 'po') return;
+  const vendorId = document.getElementById('po-v')?.value;
+  if (!vendorId) return toast('Select a vendor', 'err');
+  if (!_orderDraft.lines.length) return toast('Add at least one item to the Purchase Order', 'err');
+  for (const l of _orderDraft.lines) {
+    if (!(parseFloat(l.qty) > 0)) return toast(`Quantity must be greater than 0 for "${l.name}"`, 'err');
+    if (parseFloat(l.rate) < 0) return toast(`Purchase rate cannot be negative for "${l.name}"`, 'err');
+  }
+  const discInp = document.getElementById('ord-disc');
+  const dp = Math.min(100, Math.max(0, parseFloat(discInp ? discInp.value : _orderDraft.discountPct) || 0));
+  const calc = calcOrderDraftTotals(_orderDraft.lines, dp);
+  const note = (document.getElementById('ord-note')?.value || '').trim();
+  const itemsPayload = calc.items.map(l => ({
+    itemId: l.itemId, name: l.name, sku: l.sku, hsn: l.hsn, unit: l.unit,
+    qty: l.qty, receivedQty: 0, rate: l.rate, taxRate: l.taxRate
+  }));
+  let id = _orderDraft.editId;
+  if (id) {
+    const po = (st.purchaseOrders || []).find(x => x.id === id);
+    if (!po) return toast('Purchase Order not found', 'err');
+    if (po.receivedStatus !== 'Not Received' || po.billedStatus !== 'Not Billed') {
+      return toast('Cannot edit a PO after goods are received or billed', 'err');
+    }
+    po.vendorId = vendorId;
+    po.note = note;
+    po.discountPct = calc.discountPct;
+    po.items = itemsPayload;
+    po.subTotal = calc.subTotal;
+    po.tax = calc.tax;
+    po.total = calc.total;
+  } else {
+    id = genDocId('PO-');
+    st.purchaseOrders.unshift({
+      id, date: todayStr(), dateISO: todayISO(), vendorId,
+      status: status || 'Issued',
+      receivedStatus: 'Not Received', billedStatus: 'Not Billed',
+      discountPct: calc.discountPct, note,
+      items: itemsPayload, subTotal: calc.subTotal, tax: calc.tax, total: calc.total
+    });
+  }
+  _orderDraft = null;
+  closeModal();
+  goOffice('purchaseorders');
+  render([['purchaseOrders', id]]);
+  toast(`Purchase Order ${id} saved (${itemsPayload.length} item${itemsPayload.length === 1 ? '' : 's'}, ${fmt(calc.total)})`, 'ok');
+}
 function issuePO(id) { st.purchaseOrders.find(x => x.id === id).status = 'Issued'; render([['purchaseOrders', id]]); }
 function openNewReceiveModal(presetPoId = null) { const openPOs = st.purchaseOrders.filter(p => p.status === 'Issued' && p.receivedStatus !== 'Received'); if (!openPOs.length) return toast('No open Issued POs', 'warn'); const po = presetPoId ? (openPOs.find(x => x.id === presetPoId) || openPOs[0]) : openPOs[0]; openModal('Receive Goods', `<table class="o-tbl" style="border:1px solid var(--border)"><thead><tr><th>Item</th><th class="tr-r">Ordered</th><th class="tr-r">Recv Now</th></tr></thead><tbody>${po.items.map((l,i)=>{const rem=Math.max(0,l.qty-(l.receivedQty||0));return`<tr><td>${esc(l.name)}</td><td class="tr-r">${l.qty}</td><td class="tr-r"><input id="prq-${i}" type="number" min="0" max="${rem}" value="${rem}" style="width:70px;text-align:right"></td></tr>`;}).join('')}</tbody></table>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-green" onclick="saveReceive('${po.id}')">Save &amp; Add Stock</button>`, true); }
 function saveReceive(poId) { const po = st.purchaseOrders.find(x => x.id === poId); const rec = []; let tq = 0; const hints = [['purchaseOrders', po.id]]; po.items.forEach((l, i) => { const q = Math.min(l.qty - (l.receivedQty || 0), Math.max(0, parseFloat(document.getElementById(`prq-${i}`).value) || 0)); if (q > 0) { l.receivedQty = (l.receivedQty || 0) + q; const it = getItem(l.itemId); if (it) { it.stock = +(it.stock + q).toFixed(2); queueStockDelta(it.id, Number(q)); } rec.push({ itemId: l.itemId, name: l.name, qty: q, rate: l.rate, taxRate: l.taxRate }); tq += q; } }); if (tq <= 0) return toast('Enter qty > 0', 'err'); po.receivedStatus = po.items.every(l => (l.receivedQty || 0) >= l.qty) ? 'Received' : 'Partially Received'; const id = genDocId('PR-'); st.purchaseReceives.unshift({ id, date: todayStr(), poId: po.id, vendorId: po.vendorId, status: 'Received', billed: po.billedStatus === 'Billed', items: rec, totalQty: tq }); hints.push(['purchaseReceives', id]); closeModal(); goOffice('purchasereceives'); render(hints); }
-function convertPOToBill(poId) { const po = st.purchaseOrders.find(x => x.id === poId); if (!po || po.billedStatus === 'Billed') return toast('Already billed', 'warn'); const id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId: po.vendorId, poId: po.id, status: 'Open', items: JSON.parse(JSON.stringify(po.items)), subTotal: po.subTotal, tax: po.tax, total: po.total, paidAmount: 0, balance: po.total }); po.billedStatus = 'Billed'; st.purchaseReceives.filter(r => r.poId === po.id).forEach(r => { r.billed = true; }); goOffice('bills'); render([['bills', id], ['purchaseOrders', po.id]]); }
-function convertReceiveToBill(prId) { const pr = st.purchaseReceives.find(x => x.id === prId); const po = st.purchaseOrders.find(x => x.id === pr?.poId); if (!pr || pr.billed || (po && po.billedStatus === 'Billed')) return toast('Already billed', 'warn'); let s = 0, t = 0; pr.items.forEach(l => { const x = l.qty * l.rate; s += x; t += x * (l.taxRate / 100); }); const tot = +(s + t).toFixed(2), id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId: pr.vendorId, poId: pr.poId, status: 'Open', items: JSON.parse(JSON.stringify(pr.items)), subTotal: +s.toFixed(2), tax: +t.toFixed(2), total: tot, paidAmount: 0, balance: tot }); pr.billed = true; const hints = [['bills', id], ['purchaseReceives', pr.id]]; if (po) { po.billedStatus = 'Billed'; hints.push(['purchaseOrders', po.id]); } goOffice('bills'); render(hints); }
-function openNewBillModal(vid = null) { const av = st.vendors.filter(v => v.status === 'Active'); if (!av.length) return toast('Add a Vendor first', 'err'); if (!st.items.length) return toast('Add Items first', 'err'); openModal('New Vendor Bill', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="bl-v">${av.map(v=>`<option value="${v.id}" ${v.id===vid?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Item</label><select id="bl-it">${st.items.map(i=>`<option value="${i.id}">${esc(i.name.slice(0,32))}</option>`).join('')}</select></div><div class="fg"><label>Qty</label><input id="bl-q" type="number" min="1" value="10"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="saveManualBill()">Save Bill</button>`); }
-function saveManualBill() { const vendorId = document.getElementById('bl-v').value, it = getItem(document.getElementById('bl-it').value), qty = Math.max(1, parseFloat(document.getElementById('bl-q').value) || 1); const sub = +(qty * it.purchaseRate).toFixed(2), tax = +(sub * (it.taxRate / 100)).toFixed(2), total = +(sub + tax).toFixed(2); it.stock = +(it.stock + qty).toFixed(2); queueStockDelta(it.id, Number(qty)); const id = genDocId('BILL-'); st.bills.unshift({ id, date: todayStr(), dateISO: todayISO(), vendorId, poId: '', status: 'Open', items: [{ itemId: it.id, name: it.name, qty, rate: it.purchaseRate, taxRate: it.taxRate }], subTotal: sub, tax, total, paidAmount: 0, balance: total }); closeModal(); goOffice('bills'); render([['bills', id]]); }
+function convertPOToBill(poId) {
+  const po = st.purchaseOrders.find(x => x.id === poId);
+  if (!po || po.billedStatus === 'Billed') return toast('Already billed', 'warn');
+
+  const poReceives = (st.purchaseReceives || []).filter(r => r.poId === po.id);
+  const billedPrs = poReceives.filter(r => r.billed);
+  const dp = Number(po.discountPct || 0);
+  const hints = [['purchaseOrders', po.id]];
+
+  let billItems = [];
+  if (billedPrs.length > 0) {
+    // Only bill remaining unbilled quantities so partially-billed receives are never double-billed
+    const billedQtyByItem = {};
+    billedPrs.forEach(r => (r.items || []).forEach(l => {
+      billedQtyByItem[l.itemId] = +(Number(billedQtyByItem[l.itemId] || 0) + Number(l.qty || 0)).toFixed(3);
+    }));
+    (po.items || []).forEach(l => {
+      const rem = +(Number(l.qty || 0) - Number(billedQtyByItem[l.itemId] || 0)).toFixed(3);
+      if (rem > 0.0001) {
+        billItems.push({ ...JSON.parse(JSON.stringify(l)), qty: rem });
+      }
+    });
+    if (!billItems.length) {
+      po.billedStatus = 'Billed';
+      poReceives.forEach(r => { if (!r.billed) { r.billed = true; hints.push(['purchaseReceives', r.id]); } });
+      render(hints);
+      return toast('All PO items were already billed via receives', 'warn');
+    }
+  } else {
+    billItems = JSON.parse(JSON.stringify(po.items || []));
+  }
+
+  const calc = calcOrderDraftTotals(billItems, dp);
+  const id = genDocId('BILL-');
+  st.bills.unshift({
+    id, date: todayStr(), dateISO: todayISO(),
+    vendorId: po.vendorId, poId: po.id, status: 'Open',
+    discountPct: calc.discountPct,
+    items: billItems,
+    subTotal: calc.subTotal, tax: calc.tax, total: calc.total,
+    paidAmount: 0, balance: calc.total
+  });
+  hints.push(['bills', id]);
+  po.billedStatus = 'Billed';
+  poReceives.forEach(r => {
+    if (!r.billed) {
+      r.billed = true;
+      hints.push(['purchaseReceives', r.id]);
+    }
+  });
+  goOffice('bills');
+  render(hints);
+  toast(`Vendor Bill ${id} created (${fmt(calc.total)})`, 'ok');
+}
+
+function convertReceiveToBill(prId) {
+  const pr = st.purchaseReceives.find(x => x.id === prId);
+  const po = st.purchaseOrders.find(x => x.id === pr?.poId);
+  if (!pr || pr.billed || (po && po.billedStatus === 'Billed')) return toast('Already billed', 'warn');
+
+  const dp = Number(po?.discountPct || 0);
+  const calc = calcOrderDraftTotals(pr.items || [], dp);
+  const id = genDocId('BILL-');
+  st.bills.unshift({
+    id, date: todayStr(), dateISO: todayISO(),
+    vendorId: pr.vendorId, poId: pr.poId, prId: pr.id, status: 'Open',
+    discountPct: calc.discountPct,
+    items: JSON.parse(JSON.stringify(pr.items || [])),
+    subTotal: calc.subTotal, tax: calc.tax, total: calc.total,
+    paidAmount: 0, balance: calc.total
+  });
+  pr.billed = true;
+  const hints = [['bills', id], ['purchaseReceives', pr.id]];
+  if (po) {
+    const poReceives = (st.purchaseReceives || []).filter(r => r.poId === po.id);
+    const allReceived = po.receivedStatus === 'Received'
+      || (po.items || []).every(l => (Number(l.receivedQty) || 0) >= Number(l.qty || 0));
+    const allReceivesBilled = poReceives.length > 0 && poReceives.every(r => r.billed);
+    po.billedStatus = (allReceived && allReceivesBilled) ? 'Billed' : 'Partially Billed';
+    hints.push(['purchaseOrders', po.id]);
+  }
+  goOffice('bills');
+  render(hints);
+  toast(`Vendor Bill ${id} created from ${pr.id} (${fmt(calc.total)})`, 'ok');
+}
+
+function openNewBillModal(vid = null) {
+  const av = (st.vendors || []).filter(v => !v.deleted && v.status === 'Active');
+  if (!av.length) return toast('Add a Vendor first', 'err');
+  if (!st.items.length) return toast('Add Items first', 'err');
+  const selVendorId = vid || av[0].id;
+  const vendorOpts = av.map(v => `<option value="${esc(v.id)}" ${v.id === selVendorId ? 'selected' : ''}>${esc(v.name)}${v.gstin ? ' (' + esc(v.gstin) + ')' : ''}</option>`).join('');
+  _orderDraft = { kind: 'bill', editId: null, discountPct: 0, lines: [] };
+  openModal(
+    'New Vendor Bill (Multi-Item)',
+    buildMultiOrderModalBody('bill', 'Vendor', 'bl-v', vendorOpts, 0, ''),
+    `<button type="button" class="btn-line" onclick="closeModal()">Cancel</button><button type="button" class="btn-blue" onclick="saveManualBill()">Save Bill &amp; Add Stock</button>`,
+    true
+  );
+  renderOrderPickerOptions();
+  renderOrderDraftLines();
+}
+
+function saveManualBill() {
+  if (!_orderDraft || _orderDraft.kind !== 'bill') return;
+  const vendorId = document.getElementById('bl-v')?.value;
+  if (!vendorId) return toast('Select a vendor', 'err');
+  if (!_orderDraft.lines.length) return toast('Add at least one item to the Vendor Bill', 'err');
+  for (const l of _orderDraft.lines) {
+    if (!(parseFloat(l.qty) > 0)) return toast(`Quantity must be greater than 0 for "${l.name}"`, 'err');
+    if (parseFloat(l.rate) < 0) return toast(`Purchase rate cannot be negative for "${l.name}"`, 'err');
+  }
+  const discInp = document.getElementById('ord-disc');
+  const dp = Math.min(100, Math.max(0, parseFloat(discInp ? discInp.value : _orderDraft.discountPct) || 0));
+  const calc = calcOrderDraftTotals(_orderDraft.lines, dp);
+  const note = (document.getElementById('ord-note')?.value || '').trim();
+  const itemsPayload = calc.items.map(l => ({
+    itemId: l.itemId, name: l.name, sku: l.sku, hsn: l.hsn, unit: l.unit,
+    qty: l.qty, rate: l.rate, taxRate: l.taxRate
+  }));
+  itemsPayload.forEach(l => {
+    const it = getItem(l.itemId);
+    if (it) {
+      it.stock = +(Number(it.stock || 0) + Number(l.qty)).toFixed(2);
+      queueStockDelta(it.id, Number(l.qty));
+    }
+  });
+  const id = genDocId('BILL-');
+  st.bills.unshift({
+    id, date: todayStr(), dateISO: todayISO(),
+    vendorId, poId: '', status: 'Open',
+    discountPct: calc.discountPct, note,
+    items: itemsPayload,
+    subTotal: calc.subTotal, tax: calc.tax, total: calc.total,
+    paidAmount: 0, balance: calc.total
+  });
+  _orderDraft = null;
+  closeModal();
+  goOffice('bills');
+  render([['bills', id]]);
+  toast(`Vendor Bill ${id} saved (${itemsPayload.length} item${itemsPayload.length === 1 ? '' : 's'}, ${fmt(calc.total)})`, 'ok');
+}
 function openRecordPaymentMadeModal(presetVid = null, presetBid = null) { if (!st.vendors.length) return toast('Add a Vendor first', 'err'); const vId = presetVid || st.vendors[0].id; const unpaid = st.bills.filter(b => b.vendorId === vId && b.balance > 0 && b.status !== 'Void'); const tb = presetBid ? unpaid.find(b => b.id === presetBid) : unpaid[0]; openModal('Record Payment Made', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="pm-v">${st.vendors.map(v=>`<option value="${v.id}" ${v.id===vId?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Bill</label><select id="pm-b">${unpaid.map(b=>`<option value="${b.id}" ${tb&&b.id===tb.id?'selected':''}>${b.id} (${fmt(b.balance)})</option>`).join('')}</select></div><div class="fg"><label>Amount (₹)</label><input id="pm-a" type="number" min="0.01" step="0.01" value="${tb?tb.balance:0}"></div><div class="fg"><label>Mode</label><select id="pm-m"><option>Bank Transfer</option><option>UPI</option><option>Cash</option></select></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-green" onclick="savePaymentMade()">Save</button>`); }
 function savePaymentMade() { const vendorId = document.getElementById('pm-v').value, billId = document.getElementById('pm-b').value, amt = Math.max(0, parseFloat(document.getElementById('pm-a').value) || 0); if (amt <= 0) return; const mode = document.getElementById('pm-m').value, hints = [['vendors', vendorId]]; if (billId) { const b = st.bills.find(x => x.id === billId), app = Math.min(b.balance, amt); b.paidAmount = +(b.paidAmount + app).toFixed(2); b.balance = +(b.total - b.paidAmount).toFixed(2); b.status = b.balance <= 0.01 ? 'Paid' : 'Partially Paid'; hints.push(['bills', b.id]); } const pmId = genDocId('PM-'); st.paymentsMade.unshift({ id: pmId, date: todayStr(), vendorId, billId, mode, paidThrough: mode === 'Cash' ? 'Petty Cash' : 'Bank', amount: amt }); hints.push(['paymentsMade', pmId]); closeModal(); render(hints); }
 function openNewVendorCreditModal(vid = null) { if (!st.vendors.length) return toast('Add a Vendor first', 'err'); openModal('New Vendor Credit', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="vc-v">${st.vendors.map(v=>`<option value="${v.id}" ${v.id===vid?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Amount (₹)</label><input id="vc-a" type="number" min="1" value="0"></div><div class="fg s2"><label>Reason</label><input id="vc-r" value="Purchase return"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="const v=getVendor(document.getElementById('vc-v').value),a=parseFloat(document.getElementById('vc-a').value)||0;if(a>0){v.unusedCredits+=a;const id=genDocId('DN-');st.vendorCredits.unshift({id,date:todayStr(),vendorId:v.id,ref:'RET',reason:document.getElementById('vc-r').value,total:a,balance:a,status:'Open'});closeModal();goOffice('vendorcredits');render([['vendors',v.id],['vendorCredits',id]]);}">Save</button>`); }
