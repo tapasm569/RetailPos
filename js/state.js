@@ -817,7 +817,7 @@ async function fetchGstinDetails(gstinInputId, prefix = 'vm', forceFresh = false
 
   if (!forceFresh && !isSandbox) {
     const cached = getCachedGstin(gstin);
-    if (cached && (cached.tradeName || cached.legalName)) {
+    if (cached && (cached.tradeName || cached.legalName) && cached.address) {
       const finalState = applyGstinFieldsToForm(prefix, gstin, cached, stateFromCode);
       const cancelled = String(cached.status || '').toLowerCase().includes('cancel');
       if (statusEl) {

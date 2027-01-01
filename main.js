@@ -488,15 +488,20 @@ ipcMain.handle('gst-portal-lookup', async (_evt, { gstin, captcha }) => {
       return { ok: false, error: json.message || 'Invalid CAPTCHA or GSTIN not found (' + json.errorCode + ')' };
     }
 
-    const a = (json.pradr && json.pradr.addr) ? json.pradr.addr : {};
-    const addrParts = [a.bno, a.bnm, a.flno, a.st, a.loc, a.dst, a.stcd, a.pncd].filter(Boolean);
+    const pr = json.pradr || {};
+    const a = pr.addr || {};
+    const addrFromParts = [a.bno, a.bnm, a.flno, a.st, a.loc, a.dst, a.stcd, a.pncd].filter(Boolean).join(', ');
+    const firstAddl = Array.isArray(json.adadr) && json.adadr[0]
+      ? (json.adadr[0].adr || [json.adadr[0].addr?.bno, json.adadr[0].addr?.bnm, json.adadr[0].addr?.st, json.adadr[0].addr?.loc, json.adadr[0].addr?.dst, json.adadr[0].addr?.stcd, json.adadr[0].addr?.pncd].filter(Boolean).join(', '))
+      : '';
+    const fullAddress = String(pr.adr || addrFromParts || firstAddl || '').replace(/\s+,/g, ',').replace(/,+\s*,+/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
     return {
       ok: true,
       data: {
-        tradeName: json.tradeNam || json.lgnm || '',
+        tradeName: (json.tradeNam && json.tradeNam !== 'NA' ? json.tradeNam : '') || json.lgnm || '',
         legalName: json.lgnm || '',
         state: a.stcd || '',
-        address: addrParts.join(', '),
+        address: fullAddress,
         status: json.sts || 'Active',
         taxpayerType: json.dty || 'Regular'
       }
