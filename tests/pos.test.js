@@ -62,7 +62,7 @@ function createPosSandbox() {
     window.__toasts = [];
     toast = function(msg, kind) { window.__toasts.push({ msg: String(msg), kind: kind || '' }); };
     render = function(hints) { save(hints || []); };
-    openReceiptModal = function() {};
+    var __realOpenReceiptModal = openReceiptModal; openReceiptModal = function() {};
     closeModal = function() { modalOpen = false; };
     focusScan = function() {};
     goPosSessions = function() {};
@@ -655,4 +655,56 @@ test('20. Multi-item Direct Vendor Bill (openNewBillModal/saveManualBill) update
   assert.equal(res.s2, 25);
   assert.equal(res.d1, 10);
   assert.equal(res.d2, 5);
+});
+
+
+test('21. Modern A4 invoice, Indian amount-in-words, custom/auto shop logo & per-invoice format toggle', () => {
+  const { ctx } = createPosSandbox();
+  assert.equal(vm.runInContext('amountInWordsINR(980)', ctx), 'Rupees Nine Hundred Eighty Only');
+  assert.equal(vm.runInContext('amountInWordsINR(12540.75)', ctx), 'Rupees Twelve Thousand Five Hundred Forty and Seventy Five Paise Only');
+  assert.equal(vm.runInContext('amountInWordsINR(100000)', ctx), 'Rupees One Lakh Only');
+
+  const logoRes = vm.runInContext(`
+    st.store.name = 'MONDAL HARDWARE';
+    st.store.logoDataUrl = '';
+    const autoSvg = getShopLogoMarkup(st.store, 56);
+    st.store.logoDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+    const customImg = getShopLogoMarkup(st.store, 56);
+    resetShopLogo();
+    ({ autoSvg, customImg, afterReset: st.store.logoDataUrl });
+  `, ctx);
+  assert.ok(logoRes.autoSvg.includes('<svg') && logoRes.autoSvg.includes('>MH<'), 'Auto monogram SVG should show MH');
+  assert.ok(logoRes.customImg.includes('<img src="data:image/png;base64,'), 'Custom logo should render <img>');
+  assert.equal(logoRes.afterReset, '');
+
+  const modals = vm.runInContext(`
+    const inv = {
+      id: 'INV/2627/9999',
+      date: '01 Jan 2027',
+      customerId: 'c1',
+      customerName: 'Walk-in Customer',
+      customerState: 'West Bengal',
+      status: 'Paid',
+      paidAmount: 980,
+      balanceDue: 0,
+      items: [{ itemId: 'i1', name: 'Garden Spade', hsn: '8201', unit: 'PCS', qty: 1, rate: 875, discPct: 0, taxRate: 12 }],
+      summary: { subTotal: 875, itemDiscSum: 0, billDisc: 0, interState: false, cgst: 52.5, sgst: 52.5, igst: 0, total: 980, taxInclusive: false }
+    };
+    st.invoices.unshift(inv);
+    const out = {};
+    const _origOpen = openModal;
+    openModal = (title, body, foot, wide) => { out.last = { title, body, foot, wide }; };
+    __realOpenReceiptModal(inv.id, 'a4');
+    out.a4 = out.last;
+    __realOpenReceiptModal(inv.id, '80mm');
+    out.t80 = out.last;
+    openModal = _origOpen;
+    out;
+  `, ctx);
+  assert.equal(modals.a4.wide, true);
+  assert.ok(modals.a4.body.includes('a4-modern'), 'A4 mode must render modern A4 invoice');
+  assert.ok(modals.a4.body.includes('Amount in Words'), 'A4 mode must include Amount in Words');
+  assert.ok(modals.a4.body.includes('Print Format:'), 'Modal must include per-invoice format switcher');
+  assert.equal(modals.t80.wide, false);
+  assert.ok(!modals.t80.body.includes('a4-modern') && modals.t80.body.includes('r-hr'), 'Thermal 80mm mode must preserve original thermal layout');
 });

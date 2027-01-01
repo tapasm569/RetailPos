@@ -953,14 +953,162 @@ function voidInvoice(invId) {
   toast(`Invoice ${inv.id} voided`, 'warn');
 }
 
-function openReceiptModal(invId) {
+function buildModernA4InvoiceHtml(inv, s, totalDisc) {
+  const store = st.store || {};
+  const cust = (typeof getCust === 'function' && inv.customerId) ? (getCust(inv.customerId) || {}) : {};
+  const logoHtml = typeof getShopLogoMarkup === 'function' ? getShopLogoMarkup(store, 56) : '';
+  const totalAmt = Number(s.total || 0);
+  const dueAmt = Math.max(0, Number(inv.balanceDue || 0));
+  const paidAmt = inv.paidAmount !== undefined
+    ? Number(inv.paidAmount || 0)
+    : Math.max(0, +(totalAmt - dueAmt).toFixed(2));
+  const rawStatus = String(inv.status || (dueAmt > 0.01 ? (paidAmt > 0.01 ? 'Partial' : 'Credit') : 'Paid'));
+  const stLow = rawStatus.toLowerCase();
+  const badgeCls = stLow.includes('void') || stLow.includes('return')
+    ? 'void'
+    : (stLow.includes('partial') ? 'partial' : (dueAmt > 0.01 || stLow.includes('credit') || stLow.includes('due') ? 'credit' : 'paid'));
+  const wordsTxt = typeof amountInWordsINR === 'function' ? amountInWordsINR(totalAmt) : fmt(totalAmt);
+  const posLabel = typeof formatPlaceOfSupply === 'function'
+    ? formatPlaceOfSupply(inv.customerState || store.state)
+    : (inv.customerState || store.state || '');
+  const payModes = Array.isArray(inv.payments) && inv.payments.length
+    ? inv.payments.map(p => p.mode).filter(Boolean).join(', ')
+    : (inv.paymentMode || '');
+
+  const rowsHtml = (inv.items || []).map((l, idx) => {
+    const qty = Number(l.qty || 0);
+    const rate = Number(l.rate || 0);
+    const discPct = Number(l.discPct || 0);
+    const taxRate = Number(l.taxRate || 0);
+    const net = qty * rate * (1 - discPct / 100);
+    const lineAmt = s.taxInclusive ? net : net * (1 + taxRate / 100);
+    const hsn = l.hsn || (typeof getItem === 'function' ? getItem(l.itemId)?.hsn : '') || '-';
+    const subParts = [];
+    if (l.unit && l.unit !== 'PCS') subParts.push(`Unit: ${esc(l.unit)}`);
+    if (discPct > 0) subParts.push(`Disc: ${discPct}%`);
+    return `
+      <tr>
+        <td class="tr-c">${idx + 1}</td>
+        <td>
+          <div>${esc(l.name)}</div>
+          ${subParts.length ? `<div class="a4m-item-sub">${subParts.join(' · ')}</div>` : ''}
+        </td>
+        <td>${esc(hsn)}</td>
+        <td class="tr-c">${qty}</td>
+        <td class="tr-r">${rate.toFixed(2)}</td>
+        <td class="tr-c">${taxRate}%</td>
+        <td class="tr-r">${lineAmt.toFixed(2)}</td>
+      </tr>`;
+  }).join('');
+
+  return `
+    <div id="print-area" class="receipt a4 a4-modern">
+      <div class="a4m-topbar"></div>
+      <div class="a4m-body">
+        <div class="a4m-head">
+          <div class="a4m-brand">
+            ${logoHtml ? `<div class="a4m-logo">${logoHtml}</div>` : ''}
+            <div>
+              <div class="a4m-shop">${esc(store.name || 'Retail POS')}</div>
+              ${store.address ? `<div class="a4m-meta">${esc(store.address)}</div>` : ''}
+              ${store.phone ? `<div class="a4m-meta">Ph: ${esc(store.phone)}</div>` : ''}
+              ${store.gstin ? `<div class="a4m-meta"><b>GSTIN:</b> ${esc(store.gstin)}</div>` : ''}
+            </div>
+          </div>
+          <div class="a4m-title-col">
+            <div class="a4m-title">TAX INVOICE</div>
+            <div class="a4m-badge ${badgeCls}">${esc(rawStatus)}</div>
+            <div class="a4m-doc-row">Invoice No: <b>${esc(inv.id)}</b></div>
+            <div class="a4m-doc-row">Date: <b>${esc(inv.date || '')}</b></div>
+            <div class="a4m-doc-row" style="font-size:11px;color:#64748b">${s.taxInclusive ? 'Tax Inclusive' : 'Tax Exclusive'}</div>
+          </div>
+        </div>
+
+        <div class="a4m-info-card">
+          <div>
+            <div class="a4m-label">Billed To</div>
+            <div class="a4m-val"><b>${esc(inv.customerName || 'Walk-in Customer')}</b></div>
+            ${cust.phone ? `<div class="a4m-sub">Ph: ${esc(cust.phone)}</div>` : ''}
+            ${inv.customerGstin ? `<div class="a4m-sub">GSTIN: ${esc(inv.customerGstin)}</div>` : ''}
+            ${cust.address ? `<div class="a4m-sub">${esc(cust.address)}</div>` : ''}
+          </div>
+          <div>
+            <div class="a4m-label">Place of Supply</div>
+            <div class="a4m-val">${esc(posLabel)}</div>
+            ${payModes ? `<div class="a4m-sub">Payment: ${esc(payModes)}</div>` : ''}
+          </div>
+        </div>
+
+        <div class="a4m-table-wrap">
+          <table class="a4m-tbl">
+            <thead>
+              <tr>
+                <th class="tr-c" style="width:48px">S.No.</th>
+                <th>Item Description</th>
+                <th style="width:78px">HSN</th>
+                <th class="tr-c" style="width:54px">Qty</th>
+                <th class="tr-r" style="width:86px">Rate (&#8377;)</th>
+                <th class="tr-c" style="width:58px">GST</th>
+                <th class="tr-r" style="width:94px">Amount (&#8377;)</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+
+        <div class="a4m-bottom">
+          <div>
+            <div class="a4m-words">
+              <div class="a4m-label">Amount in Words</div>
+              <div class="a4m-words-txt">${esc(wordsTxt)}</div>
+            </div>
+            <div class="a4m-terms">
+              <b>Terms &amp; Conditions</b>
+              <ul>
+                <li>Goods once sold will not be taken back.</li>
+                <li>Subject to local jurisdiction.</li>
+              </ul>
+            </div>
+            <div class="a4m-thanks">Thank you for your business!</div>
+            <div class="a4m-sign">Authorized Signatory</div>
+          </div>
+          <div class="a4m-summary">
+            <div class="a4m-sum-row"><span>Taxable Value:</span><span>${fmt(s.subTotal)}</span></div>
+            ${totalDisc > 0 ? `<div class="a4m-sum-row"><span>Total Discount:</span><span>-${fmt(totalDisc)}</span></div>` : ''}
+            ${s.interState
+              ? `<div class="a4m-sum-row"><span>IGST:</span><span>${fmt(s.igst)}</span></div>`
+              : `<div class="a4m-sum-row"><span>CGST:</span><span>${fmt(s.cgst)}</span></div><div class="a4m-sum-row"><span>SGST:</span><span>${fmt(s.sgst)}</span></div>`}
+            ${s.roundOff && Math.abs(Number(s.roundOff)) > 0.001 ? `<div class="a4m-sum-row"><span>Round Off:</span><span>${Number(s.roundOff) > 0 ? '+' : ''}${fmt(s.roundOff)}</span></div>` : ''}
+            ${s.creditUsed > 0 ? `<div class="a4m-sum-row"><span>Store Credit:</span><span>-${fmt(s.creditUsed)}</span></div>` : ''}
+            ${s.loyaltyUsed > 0 ? `<div class="a4m-sum-row"><span>Loyalty Points:</span><span>-${fmt(s.loyaltyUsed)}</span></div>` : ''}
+            <div class="a4m-sum-div"></div>
+            <div class="a4m-sum-grand"><span>Grand Total:</span><span>${fmt(totalAmt)}</span></div>
+            <div class="a4m-sum-row"><span>Amount Paid:</span><span>${fmt(paidAmt)}</span></div>
+            <div class="a4m-sum-row"><span>Balance Due:</span><span class="a4m-sum-due ${dueAmt > 0.01 ? 'due' : 'ok'}">${dueAmt > 0.01 ? fmt(dueAmt) : '&#10003; ' + fmt(0)}</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="a4m-footer">${esc(store.name || 'Retail POS')} &middot; Digital Tax Invoice</div>
+    </div>`;
+}
+
+function openReceiptModal(invId, selectedPaper = null) {
   const inv = st.invoices.find(i => i.id === invId); if (!inv) return;
   const s = inv.summary || {};
-  const paper = st.store.receiptPaper || '80mm';
+  const paper = selectedPaper || st.store.receiptPaper || '80mm';
   const cls = paper === 'a4' ? 'receipt a4' : paper === '58mm' ? 'receipt p58' : 'receipt';
   const totalDisc = +((s.itemDiscSum || 0) + (s.billDisc || 0)).toFixed(2);
-
-  openModal(`Tax Invoice — ${inv.id}`, `
+  const formatBar = `<div class="inv-format-bar no-print">
+    <span style="font-weight:700;color:#334155">Print Format:</span>
+    <div class="inv-format-pills">
+      <button type="button" class="inv-fmt-btn ${paper === 'a4' ? 'active' : ''}" onclick="openReceiptModal('${esc(inv.id)}','a4')">A4 Modern</button>
+      <button type="button" class="inv-fmt-btn ${paper === '80mm' ? 'active' : ''}" onclick="openReceiptModal('${esc(inv.id)}','80mm')">Thermal 80mm</button>
+      <button type="button" class="inv-fmt-btn ${paper === '58mm' ? 'active' : ''}" onclick="openReceiptModal('${esc(inv.id)}','58mm')">Thermal 58mm</button>
+    </div>
+  </div>`;
+  const invoiceMarkup = paper === 'a4'
+    ? buildModernA4InvoiceHtml(inv, s, totalDisc)
+    : (`
     <div id="print-area" class="${cls}">
       <div style="text-align:center;font-weight:800;font-size:${paper==='a4'?'18px':'13px'}">${esc(st.store.name || 'Retail POS')}</div>
       ${st.store.address?`<div style="text-align:center;font-size:11px">${esc(st.store.address)}</div>`:''}
@@ -994,10 +1142,17 @@ function openReceiptModal(invId) {
       ${(inv.balanceDue || 0) > 0 ? `<div class="r-row" style="font-weight:700;color:#b91c1c;margin-top:4px"><span>DUE BALANCE</span><span>${fmt(inv.balanceDue)}</span></div>` : ''}
       ${st.store.footer?`<div class="r-hr"></div><div style="text-align:center;font-size:11px">${esc(st.store.footer)}</div>`:''}
     </div>
-  `, `<button class="btn-blue" onclick="printReceiptArea()">Print Invoice</button>${inv.status!=='Void' && !isSalespersonMode() ? `<button class="btn-red" onclick="voidInvoice('${inv.id}')">Void Invoice</button>` : ''}<button class="btn-line" onclick="closeModal()">Done</button>`, paper === 'a4');
+  `);
+
+  openModal(`Tax Invoice — ${inv.id}`, formatBar + invoiceMarkup, `<button class="btn-blue" onclick="printReceiptArea('${paper}')">Print Invoice</button>${inv.status!=='Void' && !isSalespersonMode() ? `<button class="btn-red" onclick="voidInvoice('${inv.id}')">Void Invoice</button>` : ''}<button class="btn-line" onclick="closeModal()">Done</button>`, paper === 'a4');
 }
 
-function printReceiptArea() {
+function printReceiptArea(paper = null) {
+  const mode = paper || st.store.receiptPaper || '80mm';
+  if (mode === 'a4') {
+    window.print();
+    return;
+  }
   if (window.posAPI?.silentPrint) {
     window.posAPI.silentPrint().then(res => { if (!res?.ok) window.print(); });
   } else {

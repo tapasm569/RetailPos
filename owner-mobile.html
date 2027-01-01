@@ -204,6 +204,46 @@
     #print-invoice-area th, #print-invoice-area td { border: 1px solid #94a3b8; padding: 6px; text-align: left; }
     #print-invoice-area th.r, #print-invoice-area td.r { text-align: right; }
   }
+
+@media print {
+  #print-invoice-area { padding: 0 !important; font-family: 'Segoe UI', Arial, sans-serif !important; }
+  #print-invoice-area * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  #print-invoice-area .m4-wrap { width: 100%; background: #fff; color: #0f172a; font-size: 12px; line-height: 1.45; }
+  #print-invoice-area .m4-bar { height: 5px; background: linear-gradient(90deg, #0f172a, #0f766e); }
+  #print-invoice-area .m4-body { padding: 18px 20px 14px; }
+  #print-invoice-area .m4-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 14px; }
+  #print-invoice-area .m4-brand { display: flex; gap: 12px; align-items: flex-start; max-width: 62%; }
+  #print-invoice-area .m4-shop { font-size: 19px; font-weight: 800; color: #0f172a; line-height: 1.2; }
+  #print-invoice-area .m4-meta { font-size: 11px; color: #475569; margin-top: 2px; }
+  #print-invoice-area .m4-title-col { text-align: right; }
+  #print-invoice-area .m4-title { font-size: 19px; font-weight: 800; color: #0f172a; letter-spacing: 0.4px; }
+  #print-invoice-area .m4-badge { display: inline-block; margin: 4px 0 6px; padding: 2px 11px; border-radius: 999px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #fff; }
+  #print-invoice-area .m4-badge.paid { background: #16a34a; }
+  #print-invoice-area .m4-badge.partial { background: #d97706; }
+  #print-invoice-area .m4-badge.credit { background: #dc2626; }
+  #print-invoice-area .m4-badge.void { background: #64748b; }
+  #print-invoice-area .m4-doc { font-size: 11.5px; color: #334155; }
+  #print-invoice-area .m4-card { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
+  #print-invoice-area .m4-lbl { font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 3px; }
+  #print-invoice-area .m4-tbl-wrap { border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
+  #print-invoice-area table.m4-tbl { width: 100%; border-collapse: collapse; margin: 0 !important; font-size: 11.5px; }
+  #print-invoice-area table.m4-tbl th { background: #0f172a !important; color: #fff !important; border: none !important; padding: 8px 9px !important; font-weight: 600; text-align: left; }
+  #print-invoice-area table.m4-tbl td { border: none !important; border-bottom: 1px solid #e2e8f0 !important; padding: 8px 9px !important; color: #1e293b; }
+  #print-invoice-area table.m4-tbl tr:last-child td { border-bottom: none !important; }
+  #print-invoice-area table.m4-tbl .r { text-align: right; }
+  #print-invoice-area table.m4-tbl .c { text-align: center; }
+  #print-invoice-area .m4-bottom { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 16px; align-items: start; }
+  #print-invoice-area .m4-words { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #0f766e; border-radius: 6px; padding: 7px 10px; margin-bottom: 10px; }
+  #print-invoice-area .m4-terms { font-size: 11px; color: #475569; margin-bottom: 8px; }
+  #print-invoice-area .m4-terms ul { margin: 3px 0 0 15px; padding: 0; }
+  #print-invoice-area .m4-sign { border-top: 1px solid #cbd5e1; width: 165px; padding-top: 4px; margin-top: 26px; font-size: 10.5px; color: #64748b; }
+  #print-invoice-area .m4-sum { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
+  #print-invoice-area .m4-srow { display: flex; justify-content: space-between; font-size: 11.5px; color: #334155; padding: 2.5px 0; }
+  #print-invoice-area .m4-sdiv { border-top: 1px solid #cbd5e1; margin: 6px 0; }
+  #print-invoice-area .m4-sgrand { display: flex; justify-content: space-between; font-size: 14.5px; font-weight: 800; color: #0f172a; padding: 2px 0 4px; }
+  #print-invoice-area .m4-foot { background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; padding: 7px 14px; font-size: 10.5px; color: #64748b; }
+}
+
 </style>
 </head>
 <body>
@@ -287,7 +327,112 @@ const syncErrors = {};
 let currentUser = null, unsubs = [], dashRange = 'today', stockFilter = 'all', activeTab = 0;
 
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = String(window.AndroidBridge?.getAppVersion?.() || '1.0.13').replace(/^v/i, '');
+const APP_VERSION = String(window.AndroidBridge?.getAppVersion?.() || '1.0.14').replace(/^v/i, '');
+
+function mobAmountInWordsINR(value) {
+  const numeric = Number(value) || 0;
+  const isNeg = numeric < 0;
+  const totalPaise = Math.round(Math.abs(numeric) * 100);
+  const rupeePart = Math.floor(totalPaise / 100);
+  const paisePart = totalPaise % 100;
+  const uMap = {0:'Zero',1:'One',2:'Two',3:'Three',4:'Four',5:'Five',6:'Six',7:'Seven',8:'Eight',9:'Nine',10:'Ten',11:'Eleven',12:'Twelve',13:'Thirteen',14:'Fourteen',15:'Fifteen',16:'Sixteen',17:'Seventeen',18:'Eighteen',19:'Nineteen'};
+  const tMap = {2:'Twenty',3:'Thirty',4:'Forty',5:'Fifty',6:'Sixty',7:'Seventy',8:'Eighty',9:'Ninety'};
+  const two = (n) => n < 20 ? uMap[n] : (n % 10 ? `${tMap[Math.floor(n / 10)]} ${uMap[n % 10]}` : tMap[Math.floor(n / 10)]);
+  const spell = (n) => {
+    if (n === 0) return 'Zero';
+    const seg = [];
+    const cr = Math.floor(n / 10000000); let rem = n % 10000000;
+    if (cr) seg.push(`${cr >= 100 ? spell(cr) : two(cr)} Crore`);
+    const lk = Math.floor(rem / 100000); rem %= 100000;
+    if (lk) seg.push(`${two(lk)} Lakh`);
+    const th = Math.floor(rem / 1000); rem %= 1000;
+    if (th) seg.push(`${two(th)} Thousand`);
+    const hd = Math.floor(rem / 100); rem %= 100;
+    if (hd) seg.push(`${uMap[hd]} Hundred`);
+    if (rem) seg.push(two(rem));
+    return seg.join(' ');
+  };
+  const pre = isNeg ? 'Minus ' : '';
+  if (rupeePart === 0 && paisePart === 0) return 'Rupees Zero Only';
+  if (rupeePart === 0) return `${pre}${two(paisePart)} Paise Only`;
+  return `${pre}Rupees ${spell(rupeePart)}${paisePart > 0 ? ' and ' + two(paisePart) + ' Paise' : ''} Only`;
+}
+
+function buildMobileShopLogo(storeObj) {
+  const custom = String(storeObj?.logoDataUrl || '').trim();
+  if (custom && custom.startsWith('data:image/')) {
+    return `<img src="${esc(custom)}" alt="Shop Logo" style="width:52px;height:52px;object-fit:contain;border-radius:10px;border:1px solid #e2e8f0;background:#fff;padding:2px;display:block">`;
+  }
+  const cleaned = String(storeObj?.name || 'Retail POS').replace(/^\s*m\s*\/\s*s\.?\s+/i, '').replace(/[^A-Za-z0-9\s]/g, ' ').trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  const init = !parts.length ? 'RP' : (parts.length === 1 ? parts[0].slice(0, 2) : parts[0][0] + parts[1][0]).toUpperCase();
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52" style="display:block;border-radius:12px"><defs><linearGradient id="mLogoG" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f766e"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#mLogoG)"/><rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/><text x="32" y="40" text-anchor="middle" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-size="24" font-weight="800">${esc(init)}</text></svg>`;
+}
+
+function renderMobileModernInvoice({ inv, store, cn, cp, items, taxIncl, sub, igst, cgst, sgst, total, paid, due }) {
+  const rawSt = String(inv.status || (due > 0.01 ? (paid > 0.01 ? 'Partial' : 'Credit') : 'Paid'));
+  const stLow = rawSt.toLowerCase();
+  const bCls = stLow.includes('void') || stLow.includes('return') ? 'void' : (stLow.includes('partial') ? 'partial' : (due > 0.01 || stLow.includes('credit') || stLow.includes('due') ? 'credit' : 'paid'));
+  const words = mobAmountInWordsINR(total);
+  return `<div class="m4-wrap">
+    <div class="m4-bar"></div>
+    <div class="m4-body">
+      <div class="m4-head">
+        <div class="m4-brand">
+          <div>${buildMobileShopLogo(store)}</div>
+          <div>
+            <div class="m4-shop">${esc(store?.name || 'Retail POS')}</div>
+            ${store?.address ? `<div class="m4-meta">${esc(store.address)}</div>` : ''}
+            ${store?.phone ? `<div class="m4-meta">Ph: ${esc(store.phone)}</div>` : ''}
+            ${store?.gstin ? `<div class="m4-meta"><b>GSTIN:</b> ${esc(store.gstin)}</div>` : ''}
+          </div>
+        </div>
+        <div class="m4-title-col">
+          <div class="m4-title">TAX INVOICE</div>
+          <div class="m4-badge ${bCls}">${esc(rawSt)}</div>
+          <div class="m4-doc">Invoice No: <b>${esc(inv.id)}</b></div>
+          <div class="m4-doc">Date: <b>${esc(inv.date || recordISODate(inv))}</b></div>
+        </div>
+      </div>
+      <div class="m4-card">
+        <div>
+          <div class="m4-lbl">Billed To</div>
+          <div><b>${esc(cn)}</b></div>
+          ${cp ? `<div class="m4-meta">Ph: ${esc(cp)}</div>` : ''}
+          ${inv.customerGstin ? `<div class="m4-meta">GSTIN: ${esc(inv.customerGstin)}</div>` : ''}
+        </div>
+        <div>
+          <div class="m4-lbl">Place of Supply</div>
+          <div>${esc(fmtPos(inv.customerState || store?.state))}</div>
+        </div>
+      </div>
+      <div class="m4-tbl-wrap">
+        <table class="m4-tbl">
+          <thead><tr><th class="c" style="width:42px">S.No.</th><th>Item Description</th><th style="width:70px">HSN</th><th class="c" style="width:48px">Qty</th><th class="r" style="width:78px">Rate (&#8377;)</th><th class="c" style="width:52px">GST</th><th class="r" style="width:86px">Amount (&#8377;)</th></tr></thead>
+          <tbody>${items.map((l, idx) => `<tr><td class="c">${idx + 1}</td><td>${esc(l.name)}</td><td>${esc(l.hsn || '-')}</td><td class="c">${num(l.qty)}</td><td class="r">${num(l.rate).toFixed(2)}</td><td class="c">${num(l.taxRate)}%</td><td class="r">${calcLineGross(l, taxIncl).toFixed(2)}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+      <div class="m4-bottom">
+        <div>
+          <div class="m4-words"><div class="m4-lbl">Amount in Words</div><div style="font-weight:600;font-size:11.5px;color:#0f172a">${esc(words)}</div></div>
+          <div class="m4-terms"><b>Terms &amp; Conditions</b><ul><li>Goods once sold will not be taken back.</li><li>Subject to local jurisdiction.</li></ul></div>
+          <div style="font-weight:700;font-size:11.5px">Thank you for your business!</div>
+          <div class="m4-sign">Authorized Signatory</div>
+        </div>
+        <div class="m4-sum">
+          <div class="m4-srow"><span>Taxable Value:</span><span>${money(sub)}</span></div>
+          ${igst > 0 ? `<div class="m4-srow"><span>IGST:</span><span>${money(igst)}</span></div>` : `<div class="m4-srow"><span>CGST:</span><span>${money(cgst)}</span></div><div class="m4-srow"><span>SGST:</span><span>${money(sgst)}</span></div>`}
+          <div class="m4-sdiv"></div>
+          <div class="m4-sgrand"><span>Grand Total:</span><span>${money(total)}</span></div>
+          <div class="m4-srow"><span>Amount Paid:</span><span>${money(paid)}</span></div>
+          <div class="m4-srow"><span>Balance Due:</span><span style="font-weight:700;color:${due > 0.01 ? '#dc2626' : '#16a34a'}">${due > 0.01 ? money(due) : '&#10003; ' + money(0)}</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="m4-foot">${esc(store?.name || 'Retail POS')} &middot; Digital Tax Invoice</div>
+  </div>`;
+}
+
 const safeDocId = (id) => String(id || '').replace(/\//g, '_');
 const validateGstinChecksum = (gstin) => {
   const g = String(gstin || '').trim().toUpperCase();
@@ -587,21 +732,7 @@ function openInvoiceModal(invId) {
     </div>`;
   $('inv-modal').classList.remove('hidden');
 
-  $('print-invoice-area').innerHTML = `
-    <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px">
-      <div><div style="font-size:18px;font-weight:700">${esc(data.store?.name || 'Retail POS')}</div><div>${esc(data.store?.address || '')}</div>${data.store?.phone ? `<div>Ph: ${esc(data.store.phone)}</div>` : ''}${data.store?.gstin ? `<div>GSTIN: ${esc(data.store.gstin)}</div>` : ''}</div>
-      <div style="text-align:right"><div style="font-size:15px;font-weight:700">TAX INVOICE</div><div>No: <b>${esc(inv.id)}</b></div><div>Date: ${esc(inv.date || recordISODate(inv))}</div></div>
-    </div>
-    <div><b>Customer:</b> ${esc(cn)} ${cp ? '(' + esc(cp) + ')' : ''}${inv.customerGstin ? ' · GSTIN: ' + esc(inv.customerGstin) : ''}</div>
-    <div><b>Place of Supply:</b> ${esc(fmtPos(inv.customerState || data.store?.state))}</div>
-    <table><thead><tr><th>Item</th><th>HSN</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST %</th><th class="r">Amount</th></tr></thead>
-    <tbody>${items.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.hsn || '-')}</td><td class="r">${num(l.qty)}</td><td class="r">${num(l.rate).toFixed(2)}</td><td class="r">${num(l.taxRate)}%</td><td class="r">${calcLineGross(l, taxIncl).toFixed(2)}</td></tr>`).join('')}</tbody></table>
-    <div style="text-align:right">
-      <div>Taxable: ${money(sub)}</div>
-      ${igst > 0 ? `<div>IGST: ${money(igst)}</div>` : `<div>CGST: ${money(cgst)} | SGST: ${money(sgst)}</div>`}
-      <div style="font-size:16px;font-weight:700;margin-top:4px">Grand Total: ${money(total)}</div>
-      <div>Paid: ${money(paid)}${due > 0.01 ? ' | Balance Due: ' + money(due) : ''}</div>
-    </div>`;
+  $('print-invoice-area').innerHTML = renderMobileModernInvoice({ inv, store: data.store, cn, cp, items, taxIncl, sub, igst, cgst, sgst, total, paid, due });
 
   $('close-inv').onclick = () => $('inv-modal').classList.add('hidden');
   $('inv-modal').onclick = (e) => { if (e.target.id === 'inv-modal') $('inv-modal').classList.add('hidden'); };

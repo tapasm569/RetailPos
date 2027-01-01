@@ -1621,6 +1621,78 @@ function openRecordPaymentMadeModal(presetVid = null, presetBid = null) { if (!s
 function savePaymentMade() { const vendorId = document.getElementById('pm-v').value, billId = document.getElementById('pm-b').value, amt = Math.max(0, parseFloat(document.getElementById('pm-a').value) || 0); if (amt <= 0) return; const mode = document.getElementById('pm-m').value, hints = [['vendors', vendorId]]; if (billId) { const b = st.bills.find(x => x.id === billId), app = Math.min(b.balance, amt); b.paidAmount = +(b.paidAmount + app).toFixed(2); b.balance = +(b.total - b.paidAmount).toFixed(2); b.status = b.balance <= 0.01 ? 'Paid' : 'Partially Paid'; hints.push(['bills', b.id]); } const pmId = genDocId('PM-'); st.paymentsMade.unshift({ id: pmId, date: todayStr(), vendorId, billId, mode, paidThrough: mode === 'Cash' ? 'Petty Cash' : 'Bank', amount: amt }); hints.push(['paymentsMade', pmId]); closeModal(); render(hints); }
 function openNewVendorCreditModal(vid = null) { if (!st.vendors.length) return toast('Add a Vendor first', 'err'); openModal('New Vendor Credit', `<div class="fg-2"><div class="fg"><label>Vendor</label><select id="vc-v">${st.vendors.map(v=>`<option value="${v.id}" ${v.id===vid?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div><div class="fg"><label>Amount (₹)</label><input id="vc-a" type="number" min="1" value="0"></div><div class="fg s2"><label>Reason</label><input id="vc-r" value="Purchase return"></div></div>`, `<button class="btn-line" onclick="closeModal()">Cancel</button><button class="btn-blue" onclick="const v=getVendor(document.getElementById('vc-v').value),a=parseFloat(document.getElementById('vc-a').value)||0;if(a>0){v.unusedCredits+=a;const id=genDocId('DN-');st.vendorCredits.unshift({id,date:todayStr(),vendorId:v.id,ref:'RET',reason:document.getElementById('vc-r').value,total:a,balance:a,status:'Open'});closeModal();goOffice('vendorcredits');render([['vendors',v.id],['vendorCredits',id]]);}">Save</button>`); }
 
+function buildDefaultShopLogoSvg(storeName) {
+  const cleaned = String(storeName || 'Retail POS')
+    .replace(/^\s*m\s*\/\s*s\.?\s+/i, '')
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  const initials = !parts.length
+    ? 'RP'
+    : (parts.length === 1 ? parts[0].slice(0, 2) : parts[0][0] + parts[1][0]).toUpperCase();
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="56" height="56" style="display:block;border-radius:12px">
+    <defs><linearGradient id="rpLogoGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f766e"/></linearGradient></defs>
+    <rect width="64" height="64" rx="14" fill="url(#rpLogoGrad)"/>
+    <rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+    <text x="32" y="40" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,Arial,sans-serif" font-size="24" font-weight="800" letter-spacing="1">${esc(initials)}</text>
+  </svg>`;
+}
+
+function getShopLogoMarkup(storeObj, sizePx = 56) {
+  const s = storeObj || st.store || {};
+  const custom = String(s.logoDataUrl || '').trim();
+  if (custom && custom.startsWith('data:image/')) {
+    return `<img src="${custom}" alt="Shop Logo" style="width:${sizePx}px;height:${sizePx}px;object-fit:contain;border-radius:10px;border:1px solid #e2e8f0;background:#fff;padding:3px;display:block">`;
+  }
+  return buildDefaultShopLogoSvg(s.name).replace(/width="56" height="56"/, `width="${sizePx}" height="${sizePx}"`);
+}
+
+function handleShopLogoFile(input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+  if (!file.type || !file.type.startsWith('image/')) {
+    input.value = '';
+    return toast('Please choose a PNG, JPG, or WEBP image file', 'err');
+  }
+  const reader = new FileReader();
+  reader.onerror = () => { input.value = ''; toast('Could not read logo file', 'err'); };
+  reader.onload = () => {
+    const img = new Image();
+    img.onerror = () => { input.value = ''; toast('Invalid image file', 'err'); };
+    img.onload = () => {
+      const maxDim = 220;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx2d = canvas.getContext('2d');
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.drawImage(img, 0, 0, w, h);
+      let dataUrl = canvas.toDataURL('image/png');
+      if (dataUrl.length > 65000) dataUrl = canvas.toDataURL('image/webp', 0.84);
+      if (dataUrl.length > 65000) dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      if (dataUrl.length > 120000) {
+        input.value = '';
+        return toast('Logo image is still too large. Please use a simpler image.', 'err');
+      }
+      st.store.logoDataUrl = dataUrl;
+      input.value = '';
+      render([['settings', 'store']]);
+      toast('Custom shop logo saved & synced', 'ok');
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function resetShopLogo() {
+  st.store.logoDataUrl = '';
+  render([['settings', 'store']]);
+  toast('Restored default auto-generated shop logo', 'ok');
+}
+
 function renderSettingsPage(main) {
   const s = st.store;
   main.innerHTML = `
@@ -1634,7 +1706,26 @@ function renderSettingsPage(main) {
       </div>
     </div>
     <div class="o-scroll" style="padding:18px;max-width:780px;display:flex;flex-direction:column;gap:18px">
-            <div style="border:1px solid var(--border);border-radius:6px;padding:14px;background:var(--bg-sub)">
+                    <div style="border:1px solid var(--border);border-radius:6px;padding:14px;background:var(--bg-sub);margin-bottom:14px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <div style="font-weight:700;font-size:13px">Invoice Shop Logo (A4 Tax Invoice &amp; Mobile PDF)</div>
+            <span style="font-size:11.5px;color:var(--muted)">${s.logoDataUrl ? 'Custom Logo Active' : 'Auto Monogram Active'}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+            <div id="pref-logo-preview">${getShopLogoMarkup(s, 60)}</div>
+            <div style="flex:1;min-width:200px">
+              <div style="font-size:12.5px;font-weight:600">Customize your business branding</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px">Every shop gets an automatic monogram logo by default. Upload a PNG/JPG logo for Windows A4 &amp; Android PDF invoices (thermal receipts stay compact).</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input id="shop-logo-file" type="file" accept="image/*" style="display:none" onchange="handleShopLogoFile(this)">
+              <button type="button" class="btn-blue" onclick="document.getElementById('shop-logo-file').click()">Upload Custom Logo</button>
+              ${s.logoDataUrl ? `<button type="button" class="btn-line" onclick="resetShopLogo()">Reset to Auto Logo</button>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div style="border:1px solid var(--border);border-radius:6px;padding:14px;background:var(--bg-sub)">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap">
           <div>
             <b>Salesperson Login Credentials (Sales-Only Access)</b>

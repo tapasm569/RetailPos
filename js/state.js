@@ -1590,3 +1590,59 @@ function loadSpSession() {
   } catch (_) {}
   return null;
 }
+
+function amountInWordsINR(value) {
+  const numeric = Number(value) || 0;
+  const isNeg = numeric < 0;
+  const totalPaise = Math.round(Math.abs(numeric) * 100);
+  const rupeePart = Math.floor(totalPaise / 100);
+  const paisePart = totalPaise % 100;
+
+  const unitsMap = {
+    0: 'Zero', 1: 'One', 2: 'Two', 3: 'Three', 4: 'Four',
+    5: 'Five', 6: 'Six', 7: 'Seven', 8: 'Eight', 9: 'Nine',
+    10: 'Ten', 11: 'Eleven', 12: 'Twelve', 13: 'Thirteen', 14: 'Fourteen',
+    15: 'Fifteen', 16: 'Sixteen', 17: 'Seventeen', 18: 'Eighteen', 19: 'Nineteen'
+  };
+  const tensMap = {
+    2: 'Twenty', 3: 'Thirty', 4: 'Forty', 5: 'Fifty',
+    6: 'Sixty', 7: 'Seventy', 8: 'Eighty', 9: 'Ninety'
+  };
+
+  const spellTwoDigit = (n) => {
+    if (n < 20) return unitsMap[n];
+    const t = Math.floor(n / 10);
+    const u = n % 10;
+    return u ? `${tensMap[t]} ${unitsMap[u]}` : tensMap[t];
+  };
+
+  const spellIndianInt = (n) => {
+    if (n === 0) return 'Zero';
+    const segments = [];
+    const cr = Math.floor(n / 10000000);
+    let rem = n % 10000000;
+    if (cr) segments.push(`${cr >= 100 ? spellIndianInt(cr) : spellTwoDigit(cr)} Crore`);
+
+    const lk = Math.floor(rem / 100000);
+    rem %= 100000;
+    if (lk) segments.push(`${spellTwoDigit(lk)} Lakh`);
+
+    const th = Math.floor(rem / 1000);
+    rem %= 1000;
+    if (th) segments.push(`${spellTwoDigit(th)} Thousand`);
+
+    const hd = Math.floor(rem / 100);
+    rem %= 100;
+    if (hd) segments.push(`${unitsMap[hd]} Hundred`);
+
+    if (rem) segments.push(spellTwoDigit(rem));
+    return segments.join(' ');
+  };
+
+  const prefix = isNeg ? 'Minus ' : '';
+  if (rupeePart === 0 && paisePart === 0) return 'Rupees Zero Only';
+  if (rupeePart === 0) return `${prefix}${spellTwoDigit(paisePart)} Paise Only`;
+  const paiseSuffix = paisePart > 0 ? ` and ${spellTwoDigit(paisePart)} Paise` : '';
+  return `${prefix}Rupees ${spellIndianInt(rupeePart)}${paiseSuffix} Only`;
+}
+
