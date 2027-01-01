@@ -107,6 +107,7 @@ async function createWindow() {
   }
   const spMode = isSalespersonBuild();
   mainWindow = new BrowserWindow({
+    icon: path.join(__dirname, 'build', 'icon.ico'),
     width: 1360,
     height: 820,
     minWidth: 1024,

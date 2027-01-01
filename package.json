@@ -1,6 +1,6 @@
 {
   "name": "retailpos",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Zoho POS Style Windows Billing & Inventory Software",
   "main": "main.js",
   "scripts": {
@@ -25,7 +25,9 @@
       "index.html",
       "styles.css",
       "js/**/*",
-      "package.json"
+      "package.json",
+      "build/icon.ico",
+      "build/icon.png"
     ],
     "win": {
       "target": [
@@ -35,7 +37,8 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -43,7 +46,10 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Retail POS",
-      "artifactName": "Retail-POS-Setup-${version}.exe"
+      "artifactName": "Retail-POS-Setup-${version}.exe",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   },
   "salespersonOnly": false
