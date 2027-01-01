@@ -1,6 +1,6 @@
 {
   "name": "retailpos",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Zoho POS Style Windows Billing & Inventory Software",
   "main": "main.js",
   "scripts": {

@@ -746,3 +746,68 @@ test('21. Modern A4 invoice, Indian amount-in-words, custom/auto shop logo & per
   assert.equal(modals.t80.wide, false);
   assert.ok(!modals.t80.body.includes('a4-modern') && modals.t80.body.includes('r-hr'), 'Thermal 80mm mode must preserve original thermal layout');
 });
+
+test('22. GSTIN per-provider API keys persist independently, cache works & missing paid key does not hijack to CAPTCHA', async () => {
+  const { ctx } = createPosSandbox();
+  const res = vm.runInContext(`
+    // Save keys for two different paid providers
+    setLocalGstApiKey('KEY-APPY-111', 'appyflow');
+    setLocalGstApiKey('KEY-CHK-222', 'gstincheck');
+    // Switching to gstportal or offline must NOT erase paid keys
+    st.store.gstApiProvider = 'gstportal';
+    setLocalGstApiKey('', 'gstportal');
+    ({
+      appy: getLocalGstApiKey('appyflow'),
+      chk: getLocalGstApiKey('gstincheck'),
+      portal: getLocalGstApiKey('gstportal'),
+      summary: getSavedGstProvidersSummary()
+    });
+  `, ctx);
+  assert.equal(res.appy, 'KEY-APPY-111');
+  assert.equal(res.chk, 'KEY-CHK-222');
+  assert.equal(res.portal, '');
+  assert.ok(res.summary.includes('AppyFlow') && res.summary.includes('GSTINCheck'));
+
+  // Missing key on a paid provider must NOT call gstPortalCaptcha; it should set canonical state and report error
+  const missingKeyRes = await vm.runInContext(`(async () => {
+    let captchaCalled = false;
+    window.posAPI = {
+      gstPortalCaptcha: async () => { captchaCalled = true; return { ok: true, image: 'data:image/png;base64,AA==' }; },
+      lookupGstin: async () => ({ ok: true, data: { tradeName: 'Test Co', state: 'WRONG STATE', status: 'Active' } })
+    };
+    st.store.gstApiProvider = 'gstinapi';
+    setLocalGstApiKey('', 'gstinapi');
+    document.getElementById('cm-g').value = '19ABCDE1234F1ZX';
+    document.getElementById('cm-st').value = 'Assam';
+    document.getElementById('gst-fetch-status').innerHTML = '';
+    await fetchGstinDetails('cm-g', 'cm');
+    return {
+      captchaCalled,
+      stateSet: document.getElementById('cm-st').value,
+      statusHtml: document.getElementById('gst-fetch-status').innerHTML
+    };
+  })()`, ctx);
+  assert.equal(missingKeyRes.captchaCalled, false, 'Missing paid API key must not silently trigger GST Portal CAPTCHA');
+  assert.equal(missingKeyRes.stateSet, 'West Bengal', 'Canonical state must be derived from GSTIN prefix 19');
+  assert.ok(missingKeyRes.statusHtml.includes('No API key saved'), 'Should show clear missing key message');
+
+  // Live lookup caches result; second lookup uses cache without calling lookupGstin again
+  const cacheRes = await vm.runInContext(`(async () => {
+    let calls = 0;
+    window.posAPI.lookupGstin = async () => {
+      calls++;
+      return { ok: true, data: { tradeName: 'Mondal Traders', legalName: 'Mondal Traders LLP', state: 'WEST BENGAL', address: 'Kolkata 700001', status: 'Active' } };
+    };
+    setLocalGstApiKey('KEY-GSTAPI-333', 'gstinapi');
+    await fetchGstinDetails('cm-g', 'cm');
+    const name1 = document.getElementById('cm-n').value;
+    const state1 = document.getElementById('cm-st').value;
+    document.getElementById('cm-n').value = '';
+    await fetchGstinDetails('cm-g', 'cm');
+    return { calls, name1, state1, name2: document.getElementById('cm-n').value };
+  })()`, ctx);
+  assert.equal(cacheRes.calls, 1, 'Second lookup for same GSTIN should hit 30-day local cache');
+  assert.equal(cacheRes.name1, 'Mondal Traders');
+  assert.equal(cacheRes.name2, 'Mondal Traders');
+  assert.equal(cacheRes.state1, 'West Bengal');
+});

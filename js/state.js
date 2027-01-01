@@ -315,7 +315,7 @@ function defaultState() {
       address: '', phone: '', gstin: '', state: 'West Bengal',
       prefix: 'INV-', receiptPaper: '80mm', footer: 'Thank you for shopping with us!',
       allowNegativeStock: false, loyaltyEarnPct: 1, invIncludeFy: true, invStartNo: 1, allowCustomInvNo: false, invSeqMap: {},
-      gstApiProvider: 'gstinapi',
+      gstApiProvider: 'gstportal',
       _updatedAt: 0
     },
     itemGroups: [],
@@ -354,8 +354,78 @@ function defaultState() {
 let st = defaultState();
 
 function localKey(uid) { return LOCAL_PREFIX + (uid || (currentUser ? currentUser.uid : 'guest')); }
-function getLocalGstApiKey() { try { return localStorage.getItem(LOCAL_API_KEY) || ''; } catch (e) { return ''; } }
-function setLocalGstApiKey(k) { try { localStorage.setItem(LOCAL_API_KEY, k || ''); } catch (e) {} }
+const LOCAL_API_KEYS_MAP = 'retail_pos_gst_apikeys_v2';
+const LOCAL_GSTIN_CACHE = 'retail_pos_gstin_cache_v1';
+const PAID_GST_PROVIDERS = ['gstincheck', 'appyflow', 'gstinapi'];
+
+function getLocalGstApiKeysMap() {
+  try {
+    const raw = localStorage.getItem(LOCAL_API_KEYS_MAP);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+    const legacy = (localStorage.getItem(LOCAL_API_KEY) || '').trim();
+    if (legacy) {
+      const p = (typeof st !== 'undefined' && PAID_GST_PROVIDERS.includes(st?.store?.gstApiProvider))
+        ? st.store.gstApiProvider
+        : 'gstinapi';
+      const migrated = { [p]: legacy };
+      localStorage.setItem(LOCAL_API_KEYS_MAP, JSON.stringify(migrated));
+      return migrated;
+    }
+  } catch (e) {}
+  return {};
+}
+
+function getLocalGstApiKey(provider = null) {
+  try {
+    const p = provider || st?.store?.gstApiProvider || 'gstportal';
+    if (!PAID_GST_PROVIDERS.includes(p)) return '';
+    const map = getLocalGstApiKeysMap();
+    return String(map[p] || '').trim();
+  } catch (e) { return ''; }
+}
+
+function setLocalGstApiKey(k, provider = null) {
+  try {
+    const p = provider || st?.store?.gstApiProvider || 'gstportal';
+    if (!PAID_GST_PROVIDERS.includes(p)) return;
+    const map = getLocalGstApiKeysMap();
+    const cleaned = String(k || '').trim();
+    if (cleaned) map[p] = cleaned;
+    else delete map[p];
+    localStorage.setItem(LOCAL_API_KEYS_MAP, JSON.stringify(map));
+    if (cleaned) localStorage.setItem(LOCAL_API_KEY, cleaned);
+  } catch (e) {}
+}
+
+function getCachedGstin(gstin) {
+  try {
+    const raw = localStorage.getItem(LOCAL_GSTIN_CACHE);
+    if (!raw) return null;
+    const cache = JSON.parse(raw);
+    const entry = cache && cache[gstin];
+    if (!entry || !entry.savedAt || Date.now() - entry.savedAt > 30 * 86400000) return null;
+    return entry.data || null;
+  } catch (e) { return null; }
+}
+
+function setCachedGstin(gstin, data) {
+  try {
+    if (!gstin || gstin === '00AAAAA0000A1ZT' || !data) return;
+    const raw = localStorage.getItem(LOCAL_GSTIN_CACHE);
+    const cache = (raw ? JSON.parse(raw) : {}) || {};
+    cache[gstin] = { savedAt: Date.now(), data };
+    const keys = Object.keys(cache);
+    if (keys.length > 300) {
+      keys.sort((a, b) => (cache[a]?.savedAt || 0) - (cache[b]?.savedAt || 0))
+        .slice(0, keys.length - 300)
+        .forEach(k => delete cache[k]);
+    }
+    localStorage.setItem(LOCAL_GSTIN_CACHE, JSON.stringify(cache));
+  } catch (e) {}
+}
 
 function loadLocal(uid) {
   try {
@@ -722,8 +792,18 @@ function validateGstinChecksum(gstin) {
   return g[14] === chars[(36 - (sum % 36)) % 36];
 }
 
-async function fetchGstinDetails(gstinInputId, prefix = 'vm') {
-  const gstin = document.getElementById(gstinInputId).value.trim().toUpperCase();
+function applyGstinFieldsToForm(prefix, gstin, data, fallbackState) {
+  const canonicalState = GST_STATES[gstin.slice(0, 2)] || data.state || fallbackState || st.store.state;
+  if (data.tradeName && document.getElementById(`${prefix}-n`)) document.getElementById(`${prefix}-n`).value = data.tradeName;
+  if (data.legalName && document.getElementById(`${prefix}-co`)) document.getElementById(`${prefix}-co`).value = data.legalName;
+  const stEl = document.getElementById(`${prefix}-st`);
+  if (canonicalState && stEl) stEl.value = canonicalState;
+  if (data.address && document.getElementById(`${prefix}-ad`)) document.getElementById(`${prefix}-ad`).value = data.address;
+  return canonicalState;
+}
+
+async function fetchGstinDetails(gstinInputId, prefix = 'vm', forceFresh = false) {
+  const gstin = (document.getElementById(gstinInputId)?.value || '').trim().toUpperCase();
   const statusEl = document.getElementById('gst-fetch-status');
   const isSandbox = gstin === '00AAAAA0000A1ZT';
   if (!isSandbox && !validateGstinChecksum(gstin)) {
@@ -732,51 +812,89 @@ async function fetchGstinDetails(gstinInputId, prefix = 'vm') {
     return;
   }
   const stateFromCode = GST_STATES[gstin.slice(0, 2)] || st.store.state;
-  const key = getLocalGstApiKey().trim();
-  const provider = st.store.gstApiProvider || 'gstinapi';
-  if (statusEl) statusEl.innerHTML = '<span style="color:var(--blue)">Fetching details...</span>';
+  const provider = st.store.gstApiProvider || 'gstportal';
+  const key = getLocalGstApiKey(provider);
 
-  try {
-    let data = null;
-    if ((provider === 'gstportal' || !key) && window.posAPI?.gstPortalCaptcha) {
+  if (!forceFresh && !isSandbox) {
+    const cached = getCachedGstin(gstin);
+    if (cached && (cached.tradeName || cached.legalName)) {
+      const finalState = applyGstinFieldsToForm(prefix, gstin, cached, stateFromCode);
+      const cancelled = String(cached.status || '').toLowerCase().includes('cancel');
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color:${cancelled?'var(--red)':'var(--green)'};font-weight:600">${esc(cached.status || 'Active')} (Cached) • PAN: ${gstin.slice(2,12)} • State: ${esc(finalState)}</span> <button type="button" class="btn-line" style="padding:1px 6px;font-size:10.5px;margin-left:6px" onclick="fetchGstinDetails('${esc(gstinInputId)}','${esc(prefix)}',true)">Refresh Live</button>`;
+      }
+      toast(`Loaded cached GSTIN details for ${cached.tradeName || gstin}`, cancelled ? 'warn' : 'ok');
+      return;
+    }
+  }
+
+  if (provider === 'offline') {
+    const finalState = applyGstinFieldsToForm(prefix, gstin, { state: stateFromCode }, stateFromCode);
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--green);font-weight:600">Valid Checksum • PAN: ${gstin.slice(2,12)} • State: ${esc(finalState)}</span>`;
+    toast(`Valid GSTIN — State set to ${finalState}`, 'ok');
+    return;
+  }
+
+  if (provider === 'gstportal') {
+    if (window.posAPI?.gstPortalCaptcha) {
       await openInlineGstCaptcha(gstin, prefix, stateFromCode);
       return;
     }
-    if (!key) {
-      data = { tradeName: '', legalName: '', state: stateFromCode, address: '', status: 'Valid Checksum (Free CAPTCHA lookup available in Windows App)' };
-    } else if (window.posAPI?.lookupGstin) {
-      data = await window.posAPI.lookupGstin({ provider, apiKey: key, gstin });
+    const finalState = applyGstinFieldsToForm(prefix, gstin, { state: stateFromCode }, stateFromCode);
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--amber);font-weight:600">Valid Checksum • State: ${esc(finalState)} (Free CAPTCHA lookup requires the Windows Desktop App)</span>`;
+    toast(`Valid GSTIN — State set to ${finalState}`, 'ok');
+    return;
+  }
+
+  if (!key) {
+    applyGstinFieldsToForm(prefix, gstin, { state: stateFromCode }, stateFromCode);
+    const labelMap = { gstincheck: 'GSTINCheck', appyflow: 'AppyFlow', gstinapi: 'gstinapi.in' };
+    const msg = `No API key saved for ${labelMap[provider] || provider}. Open Preferences → GSTIN Lookup to save a key or switch to Free GST Portal.`;
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--red)">${esc(msg)}</span>`;
+    toast(msg, 'err');
+    return;
+  }
+
+  if (statusEl) statusEl.innerHTML = '<span style="color:var(--blue)">Fetching GSTIN details...</span>';
+  try {
+    let data = null;
+    if (window.posAPI?.lookupGstin) {
+      const resp = await window.posAPI.lookupGstin({ provider, apiKey: key, gstin });
+      if (resp && resp.ok === false) throw new Error(resp.error || 'GSTIN lookup failed');
+      data = resp && resp.data ? resp.data : resp;
     } else if (provider === 'gstinapi') {
       const res = await fetch(`https://www.gstinapi.in/v1/gstin/${encodeURIComponent(gstin)}`, { headers: { 'x-api-key': key } });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.message || 'Lookup failed');
+      if (!res.ok || json.error || json.status === false) throw new Error(json.message || json.error || 'gstinapi.in lookup failed');
       const d = json.data || json;
-      data = { tradeName: d.trade_name || d.legal_name || '', legalName: d.legal_name || '', state: GST_STATES[d.state_code] || stateFromCode, address: [d.address, d.pincode].filter(Boolean).join(', '), status: d.status || 'Active' };
+      if (!d.trade_name && !d.legal_name && !d.tradeNam && !d.lgnm) throw new Error(json.message || 'GSTIN not found');
+      data = { tradeName: d.trade_name || d.tradeNam || d.legal_name || d.lgnm || '', legalName: d.legal_name || d.lgnm || '', state: GST_STATES[d.state_code] || stateFromCode, address: [d.address, d.pincode].filter(Boolean).join(', '), status: d.status || 'Active' };
     } else if (provider === 'appyflow') {
       const res = await fetch(`https://appyflow.in/api/verifyGST?gstNo=${encodeURIComponent(gstin)}&key_secret=${encodeURIComponent(key)}`);
       const json = await res.json();
       if (json.error) throw new Error(json.message || 'AppyFlow error');
       const info = json.taxpayerInfo || {}, a = info.pradr?.addr || {};
-      data = { tradeName: info.tradeNam || info.lgnm || '', legalName: info.lgnm || '', state: a.stcd || stateFromCode, address: [a.bno, a.bnm, a.flno, a.st, a.loc, a.dst, a.stcd, a.pncd].filter(Boolean).join(', '), status: info.sts || 'Active' };
+      if (!info.tradeNam && !info.lgnm) throw new Error(json.message || 'GSTIN not found');
+      data = { tradeName: info.tradeNam || info.lgnm || '', legalName: info.lgnm || '', state: stateFromCode, address: [a.bno, a.bnm, a.flno, a.st, a.loc, a.dst, a.stcd, a.pncd].filter(Boolean).join(', '), status: info.sts || 'Active' };
     } else {
       const res = await fetch(`https://sheet.gstincheck.co.in/check/${encodeURIComponent(key)}/${encodeURIComponent(gstin)}`);
       const json = await res.json();
       if (!json.flag) throw new Error(json.message || 'GSTIN not found');
       const d = json.data || {};
-      data = { tradeName: d.tradeNam || d.lgnm || '', legalName: d.lgnm || '', state: d.pradr?.addr?.stcd || stateFromCode, address: d.pradr?.adr || '', status: d.sts || 'Active' };
+      data = { tradeName: d.tradeNam || d.lgnm || '', legalName: d.lgnm || '', state: stateFromCode, address: d.pradr?.adr || '', status: d.sts || 'Active' };
     }
 
-    if (data.tradeName && document.getElementById(`${prefix}-n`)) document.getElementById(`${prefix}-n`).value = data.tradeName;
-    if (data.legalName && document.getElementById(`${prefix}-co`)) document.getElementById(`${prefix}-co`).value = data.legalName;
-    if (data.state && document.getElementById(`${prefix}-st`)) document.getElementById(`${prefix}-st`).value = data.state;
-    if (data.address && document.getElementById(`${prefix}-ad`)) document.getElementById(`${prefix}-ad`).value = data.address;
+    const finalState = applyGstinFieldsToForm(prefix, gstin, data, stateFromCode);
+    setCachedGstin(gstin, { ...data, state: finalState });
 
-    const cancelled = String(data.status).toLowerCase().includes('cancel');
-    if (statusEl) statusEl.innerHTML = `<span style="color:${cancelled?'var(--red)':'var(--green)'};font-weight:600">${esc(data.status)} • PAN: ${gstin.slice(2,12)} • State: ${esc(data.state)}</span>`;
-    toast(key ? `Loaded GSTIN details for ${data.tradeName || gstin}` : `Valid GSTIN — State set to ${stateFromCode}`, cancelled ? 'warn' : 'ok');
+    const cancelled = String(data.status || '').toLowerCase().includes('cancel');
+    if (statusEl) statusEl.innerHTML = `<span style="color:${cancelled?'var(--red)':'var(--green)'};font-weight:600">${esc(data.status || 'Active')} • PAN: ${gstin.slice(2,12)} • State: ${esc(finalState)}</span>`;
+    toast(`Loaded GSTIN details for ${data.tradeName || gstin}`, cancelled ? 'warn' : 'ok');
   } catch (err) {
-    if (statusEl) statusEl.innerHTML = `<span style="color:var(--red)">${esc(err.message)}</span>`;
-    toast('GST Lookup error: ' + err.message, 'err');
+    applyGstinFieldsToForm(prefix, gstin, { state: stateFromCode }, stateFromCode);
+    const msg = String(err?.message || err || 'Lookup failed').replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '');
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--red)">${esc(msg)}</span>`;
+    toast('GST Lookup error: ' + msg, 'err');
   }
 }
 
@@ -1453,6 +1571,7 @@ async function openInlineGstCaptcha(gstin, prefix, fallbackState) {
   statusEl.innerHTML = '<span style="color:var(--blue)">Loading GST Portal CAPTCHA...</span>';
   try {
     const res = await window.posAPI.gstPortalCaptcha();
+    if (!res || res.ok === false || !res.image) throw new Error(res?.error || 'Could not load CAPTCHA from GST Portal');
     statusEl.innerHTML = `
       <div style="margin-top:6px;padding:8px;border:1px solid var(--border);border-radius:5px;background:var(--bg-sub);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <img src="${res.image}" alt="CAPTCHA" style="height:34px;border:1px solid var(--border-s);border-radius:3px;background:#fff">
@@ -1463,8 +1582,9 @@ async function openInlineGstCaptcha(gstin, prefix, fallbackState) {
     `;
     setTimeout(() => document.getElementById('gst-cap-inp')?.focus(), 20);
   } catch (err) {
-    statusEl.innerHTML = `<span style="color:var(--red)">${esc(err.message)}</span>`;
-    toast('CAPTCHA load failed: ' + err.message, 'err');
+    const msg = String(err?.message || err || 'CAPTCHA load failed').replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '');
+    statusEl.innerHTML = `<span style="color:var(--red)">${esc(msg)}</span>`;
+    toast('CAPTCHA load failed: ' + msg, 'err');
   }
 }
 
@@ -1475,18 +1595,18 @@ async function submitInlineGstCaptcha(gstin, prefix, fallbackState) {
   if (statusEl) statusEl.innerHTML = '<span style="color:var(--blue)">Verifying with GST Portal...</span>';
 
   try {
-    const data = await window.posAPI.gstPortalLookup({ gstin, captcha: cap });
-    const finalState = data.state || fallbackState;
-    if (data.tradeName && document.getElementById(`${prefix}-n`)) document.getElementById(`${prefix}-n`).value = data.tradeName;
-    if (data.legalName && document.getElementById(`${prefix}-co`)) document.getElementById(`${prefix}-co`).value = data.legalName;
-    if (finalState && document.getElementById(`${prefix}-st`)) document.getElementById(`${prefix}-st`).value = finalState;
-    if (data.address && document.getElementById(`${prefix}-ad`)) document.getElementById(`${prefix}-ad`).value = data.address;
+    const resp = await window.posAPI.gstPortalLookup({ gstin, captcha: cap });
+    if (resp && resp.ok === false) throw new Error(resp.error || 'GST Portal verification failed');
+    const data = resp && resp.data ? resp.data : resp;
+    const finalState = applyGstinFieldsToForm(prefix, gstin, data, fallbackState);
+    setCachedGstin(gstin, { ...data, state: finalState });
 
-    const cancelled = String(data.status).toLowerCase().includes('cancel');
-    if (statusEl) statusEl.innerHTML = `<span style="color:${cancelled?'var(--red)':'var(--green)'};font-weight:600">${esc(data.status)} • ${esc(data.taxpayerType || 'Regular')} • PAN: ${gstin.slice(2,12)}</span>`;
+    const cancelled = String(data.status || '').toLowerCase().includes('cancel');
+    if (statusEl) statusEl.innerHTML = `<span style="color:${cancelled?'var(--red)':'var(--green)'};font-weight:600">${esc(data.status || 'Active')} • ${esc(data.taxpayerType || 'Regular')} • PAN: ${gstin.slice(2,12)} • State: ${esc(finalState)}</span>`;
     toast('Loaded GSTIN details for ' + (data.tradeName || gstin), cancelled ? 'warn' : 'ok');
   } catch (err) {
-    toast(err.message, 'err');
+    const msg = String(err?.message || err || 'Verification failed').replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '');
+    toast(msg, 'err');
     await openInlineGstCaptcha(gstin, prefix, fallbackState);
   }
 }

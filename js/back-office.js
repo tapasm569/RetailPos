@@ -1808,8 +1808,38 @@ function renderSettingsPage(main) {
         <div class="fg" style="justify-content:center"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:16px"><input id="s-neg" type="checkbox" ${s.allowNegativeStock?'checked':''}> Allow billing when stock is 0</label></div>
         <div class="fg s2"><label>Store Address</label><input id="s-a" value="${esc(s.address)}"></div>
         <div class="fg s2"><label>Receipt Footer</label><input id="s-ft" value="${esc(s.footer)}"></div>
-        <div class="fg"><label>GSTIN Lookup API Provider</label><select id="s-gprov"><option value="gstportal" ${s.gstApiProvider==='gstportal'||!s.gstApiProvider?'selected':''}>Free Official GST Portal (CAPTCHA)</option><option value="gstinapi" ${s.gstApiProvider==='gstinapi'?'selected':''}>gstinapi.in</option><option value="appyflow" ${s.gstApiProvider==='appyflow'?'selected':''}>AppyFlow</option><option value="gstincheck" ${s.gstApiProvider==='gstincheck'?'selected':''}>GSTINCheck</option></select></div>
-        <div class="fg"><label>GSTIN API Key (Stored locally on this PC only)</label><input id="s-gkey" type="password" value="${esc(getLocalGstApiKey())}"></div>
+        <div class="fg s2" style="border:1px solid var(--border);border-radius:6px;padding:12px;background:var(--bg-sub)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="font-weight:700;font-size:13px">GSTIN Auto-Fill &amp; Lookup Provider</div>
+            <span id="s-gkey-saved-list" style="font-size:11.5px;color:var(--muted)">${getSavedGstProvidersSummary()}</span>
+          </div>
+          <div class="fg-2" style="gap:10px">
+            <div class="fg">
+              <label>Active Lookup Provider</label>
+              <select id="s-gprov" data-prev-provider="${esc(s.gstApiProvider || 'gstportal')}" onchange="onGstProviderChange()">
+                <option value="gstportal" ${(!s.gstApiProvider||s.gstApiProvider==='gstportal')?'selected':''}>Free Official GST Portal (CAPTCHA — No Key)</option>
+                <option value="gstincheck" ${s.gstApiProvider==='gstincheck'?'selected':''}>GSTINCheck (sheet.gstincheck.co.in)</option>
+                <option value="appyflow" ${s.gstApiProvider==='appyflow'?'selected':''}>AppyFlow (appyflow.in)</option>
+                <option value="gstinapi" ${s.gstApiProvider==='gstinapi'?'selected':''}>gstinapi.in</option>
+                <option value="offline" ${s.gstApiProvider==='offline'?'selected':''}>Offline Checksum &amp; State Only</option>
+              </select>
+            </div>
+            <div class="fg" id="s-gkey-wrap" style="display:${['gstincheck','appyflow','gstinapi'].includes(s.gstApiProvider)?'flex':'none'}">
+              <label>API Key for Selected Provider (Saved separately per provider on this PC)</label>
+              <div style="display:flex;gap:6px">
+                <input id="s-gkey" type="password" autocomplete="off" placeholder="Paste API key here..." value="${esc(getLocalGstApiKey(s.gstApiProvider || 'gstportal'))}" style="flex:1">
+                <button type="button" class="btn-line" style="padding:5px 9px;white-space:nowrap" onclick="toggleGstKeyVisibility(this)">Show</button>
+              </div>
+            </div>
+          </div>
+          <div id="s-gkey-hint" style="font-size:11.5px;color:var(--muted);margin-top:6px">${getGstProviderHint(s.gstApiProvider || 'gstportal')}</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+            <button type="button" class="btn-blue" onclick="saveGstApiSettingsOnly()">Save Provider &amp; API Key</button>
+            <input id="s-gst-test-in" maxlength="15" placeholder="Test GSTIN (optional)" value="${esc(s.gstin || '')}" style="width:185px;padding:5px 8px;text-transform:uppercase;font-size:12px">
+            <button type="button" class="btn-line" onclick="testGstApiProvider()">Test Lookup</button>
+            <span id="s-gst-test-status" style="font-size:11.5px"></span>
+          </div>
+        </div>
       </div>
     </div>`;
 }
@@ -1839,6 +1869,126 @@ function updateSettingsInvPreview() {
     } else {
       warnEl.textContent = '';
     }
+  }
+}
+
+function getSavedGstProvidersSummary() {
+  const names = { gstincheck: 'GSTINCheck', appyflow: 'AppyFlow', gstinapi: 'gstinapi.in' };
+  const map = typeof getLocalGstApiKeysMap === 'function' ? getLocalGstApiKeysMap() : {};
+  const saved = Object.keys(names).filter(k => String(map[k] || '').trim());
+  return saved.length ? `Saved local keys: ${saved.map(k => names[k]).join(', ')}` : 'No paid API keys saved on this PC';
+}
+
+function getGstProviderHint(provider) {
+  if (provider === 'gstportal') return 'Free Official GST Portal needs no API key — a CAPTCHA prompt appears inside Customer/Vendor modals (results cached for 30 days).';
+  if (provider === 'offline') return 'Validates 15-digit GSTIN checksum and fills State + PAN offline with zero internet calls.';
+  if (provider === 'gstincheck') return 'Uses sheet.gstincheck.co.in. Each provider keeps its own saved key so switching providers will never erase previous keys.';
+  if (provider === 'appyflow') return 'Uses appyflow.in/api/verifyGST (key_secret). Switching providers preserves all previously saved keys.';
+  return 'Uses gstinapi.in (x-api-key). Supports free test GSTIN 00AAAAA0000A1ZT. Switching providers preserves all previously saved keys.';
+}
+
+function onGstProviderChange() {
+  const sel = document.getElementById('s-gprov');
+  const inp = document.getElementById('s-gkey');
+  const wrap = document.getElementById('s-gkey-wrap');
+  const hint = document.getElementById('s-gkey-hint');
+  const sumEl = document.getElementById('s-gkey-saved-list');
+  if (!sel) return;
+  const prev = sel.dataset.prevProvider || st.store.gstApiProvider || 'gstportal';
+  if (inp && PAID_GST_PROVIDERS.includes(prev)) {
+    setLocalGstApiKey(inp.value.trim(), prev);
+  }
+  const next = sel.value;
+  sel.dataset.prevProvider = next;
+  const needsKey = PAID_GST_PROVIDERS.includes(next);
+  if (wrap) wrap.style.display = needsKey ? 'flex' : 'none';
+  if (inp) {
+    inp.value = needsKey ? getLocalGstApiKey(next) : '';
+    inp.type = 'password';
+  }
+  if (hint) hint.textContent = getGstProviderHint(next);
+  if (sumEl) sumEl.textContent = getSavedGstProvidersSummary();
+}
+
+function toggleGstKeyVisibility(btn) {
+  const inp = document.getElementById('s-gkey');
+  if (!inp) return;
+  const showing = inp.type === 'text';
+  inp.type = showing ? 'password' : 'text';
+  if (btn) btn.textContent = showing ? 'Show' : 'Hide';
+}
+
+function saveGstApiSettingsOnly() {
+  const sel = document.getElementById('s-gprov');
+  const inp = document.getElementById('s-gkey');
+  if (!sel) return;
+  const prov = sel.value;
+  st.store.gstApiProvider = prov;
+  if (PAID_GST_PROVIDERS.includes(prov) && inp) {
+    setLocalGstApiKey(inp.value.trim(), prov);
+  }
+  sel.dataset.prevProvider = prov;
+  const sumEl = document.getElementById('s-gkey-saved-list');
+  if (sumEl) sumEl.textContent = getSavedGstProvidersSummary();
+  render([['settings', 'main']]);
+  toast(PAID_GST_PROVIDERS.includes(prov) ? `Saved ${prov} API key & provider on this PC` : `Active GSTIN provider set to ${prov}`, 'ok');
+}
+
+async function testGstApiProvider() {
+  const sel = document.getElementById('s-gprov');
+  const inp = document.getElementById('s-gkey');
+  const testInp = document.getElementById('s-gst-test-in');
+  const out = document.getElementById('s-gst-test-status');
+  if (!sel || !out) return;
+  const prov = sel.value;
+  const key = (inp?.value || '').trim();
+  if (PAID_GST_PROVIDERS.includes(prov)) setLocalGstApiKey(key, prov);
+
+  if (prov === 'offline') {
+    out.innerHTML = '<span style="color:var(--green);font-weight:600">✓ Offline checksum &amp; state auto-fill ready</span>';
+    return;
+  }
+  if (prov === 'gstportal') {
+    if (!window.posAPI?.gstPortalCaptcha) {
+      out.innerHTML = '<span style="color:var(--amber)">Free CAPTCHA lookup runs in the Windows Desktop App</span>';
+      return;
+    }
+    out.innerHTML = '<span style="color:var(--blue)">Testing GST Portal connection...</span>';
+    const res = await window.posAPI.gstPortalCaptcha();
+    if (res && res.ok !== false && res.image) {
+      out.innerHTML = '<span style="color:var(--green);font-weight:600">✓ GST Portal reachable &amp; CAPTCHA loaded</span>';
+    } else {
+      out.innerHTML = `<span style="color:var(--red)">${esc(res?.error || 'Could not reach GST Portal')}</span>`;
+    }
+    return;
+  }
+  if (!key) {
+    out.innerHTML = '<span style="color:var(--red)">Enter an API key first</span>';
+    return;
+  }
+  const testGstin = (testInp?.value || '').trim().toUpperCase() || (prov === 'gstinapi' ? '00AAAAA0000A1ZT' : '');
+  if (!testGstin) {
+    out.innerHTML = '<span style="color:var(--amber)">Enter any valid 15-digit GSTIN in the Test box to verify this key</span>';
+    return;
+  }
+  if (testGstin !== '00AAAAA0000A1ZT' && !validateGstinChecksum(testGstin)) {
+    out.innerHTML = '<span style="color:var(--red)">Test GSTIN failed checksum validation</span>';
+    return;
+  }
+  out.innerHTML = '<span style="color:var(--blue)">Testing API key...</span>';
+  try {
+    let data = null;
+    if (window.posAPI?.lookupGstin) {
+      const resp = await window.posAPI.lookupGstin({ provider: prov, apiKey: key, gstin: testGstin });
+      if (resp && resp.ok === false) throw new Error(resp.error || 'Lookup failed');
+      data = resp?.data || resp;
+    } else {
+      throw new Error('Desktop IPC unavailable in browser preview');
+    }
+    out.innerHTML = `<span style="color:var(--green);font-weight:600">✓ Connected! Found: ${esc(data.tradeName || data.legalName || testGstin)} (${esc(data.status || 'Active')})</span>`;
+  } catch (err) {
+    const msg = String(err?.message || err || 'Test failed').replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '');
+    out.innerHTML = `<span style="color:var(--red)">✗ ${esc(msg)}</span>`;
   }
 }
 
@@ -1880,8 +2030,9 @@ function saveSettings() {
   s.allowNegativeStock = document.getElementById('s-neg').checked;
   s.address = document.getElementById('s-a').value.trim();
   s.footer = document.getElementById('s-ft').value.trim();
-  s.gstApiProvider = document.getElementById('s-gprov').value;
-  setLocalGstApiKey(document.getElementById('s-gkey').value.trim());
+  const gstProv = document.getElementById('s-gprov').value;
+  s.gstApiProvider = gstProv;
+  if (PAID_GST_PROVIDERS.includes(gstProv)) setLocalGstApiKey(document.getElementById('s-gkey').value.trim(), gstProv);
   render([['settings', 'main']]);
   toast('Settings saved locally & queued for cloud sync', 'ok');
 }
