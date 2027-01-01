@@ -264,11 +264,30 @@ function safeImgSrc(src, fallbackLabel = 'ITM') {
   return esc(thumb(fallbackLabel.slice(0, 3).toUpperCase(), '#3f62e0'));
 }
 
+let _docIdSeq = 0;
+function randomIdSuffix() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+  } catch (_) {}
+  _docIdSeq = (_docIdSeq + 1) % 1679616;
+  const ts = Date.now().toString(36).toUpperCase();
+  const seq = _docIdSeq.toString(36).toUpperCase().padStart(4, '0');
+  const r1 = Math.random().toString(36).slice(2, 10).toUpperCase();
+  const r2 = Math.random().toString(36).slice(2, 10).toUpperCase();
+  return `${ts}${seq}${r1}${r2}`;
+}
+
 function genDocId(prefix) {
-  const cCode = getLocalCounterCode() || 'PC';
-  const ts = Date.now().toString(36).toUpperCase().slice(-5);
-  const rnd = Math.random().toString(36).toUpperCase().slice(2, 4);
-  return `${prefix}${cCode}-${ts}${rnd}`;
+  const cCode = (typeof getLocalCounterCode === 'function' ? getLocalCounterCode() : '') || 'PC';
+  const cleanCc = cCode.replace(/[^A-Z0-9]/gi, '').toUpperCase() || 'PC';
+  return `${prefix}${cleanCc}-${randomIdSuffix()}`;
 }
 
 function blankInvoiceTab(id, title) {
@@ -365,6 +384,7 @@ function loadLocal(uid) {
 const dirtyRecords = new Set();
 const deletedRecords = [];
 const pendingStockDeltas = {};
+const forceRestoreKeys = new Set();
 let syncInFlight = false;
 let syncQueuedAgain = false;
 
@@ -373,7 +393,7 @@ function syncQueueKey(uid) {
 }
 
 function hasPendingSync() {
-  return dirtyRecords.size > 0 || deletedRecords.length > 0 || Object.keys(pendingStockDeltas).length > 0;
+  return dirtyRecords.size > 0 || deletedRecords.length > 0 || forceRestoreKeys.size > 0 || Object.keys(pendingStockDeltas).length > 0;
 }
 
 function persistSyncQueue(uid = currentUser?.uid) {
@@ -382,7 +402,8 @@ function persistSyncQueue(uid = currentUser?.uid) {
     localStorage.setItem(syncQueueKey(uid), JSON.stringify({
       dirty: Array.from(dirtyRecords),
       deleted: deletedRecords,
-      stockDeltas: pendingStockDeltas
+      stockDeltas: pendingStockDeltas,
+      forceRestore: Array.from(forceRestoreKeys)
     }));
   } catch (_) {}
 }
@@ -390,6 +411,7 @@ function persistSyncQueue(uid = currentUser?.uid) {
 function loadSyncQueue(uid) {
   dirtyRecords.clear();
   deletedRecords.length = 0;
+  forceRestoreKeys.clear();
   Object.keys(pendingStockDeltas).forEach(k => delete pendingStockDeltas[k]);
   if (!uid) return;
   try {
@@ -397,6 +419,7 @@ function loadSyncQueue(uid) {
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed.dirty)) parsed.dirty.forEach(k => { if (k) dirtyRecords.add(String(k)); });
+    if (Array.isArray(parsed.forceRestore)) parsed.forceRestore.forEach(k => { if (k) forceRestoreKeys.add(String(k)); });
     if (Array.isArray(parsed.deleted)) {
       parsed.deleted.forEach(d => {
         if (d && d.colName && d.id) deletedRecords.push({ colName: String(d.colName), id: String(d.id) });
@@ -413,18 +436,32 @@ function loadSyncQueue(uid) {
   } catch (_) {}
 }
 
-function markDirty(collectionName, id) {
+function markDirty(collectionName, id, stampLocalTs = true) {
   if (!id) return;
   if (typeof isSalespersonMode === 'function' && isSalespersonMode() && !['invoices', 'customers'].includes(collectionName)) {
     return;
   }
   dirtyRecords.add(`${collectionName}:${id}`);
+  if (stampLocalTs && typeof st !== 'undefined' && st) {
+    const now = Date.now();
+    if (collectionName === 'settings' && st.store) {
+      st.store._updatedAt = now;
+      st.store._clientId = CLIENT_ID;
+    } else if (Array.isArray(st[collectionName])) {
+      const rec = st[collectionName].find(r => r && r.id === id);
+      if (rec) {
+        rec._updatedAt = now;
+        rec._clientId = CLIENT_ID;
+      }
+    }
+  }
 }
 
 function markDeleted(collectionName, id) {
   if (!collectionName || !id) return;
   const sid = String(id);
   dirtyRecords.delete(`${collectionName}:${sid}`);
+  forceRestoreKeys.delete(`${collectionName}:${sid}`);
   if (!deletedRecords.some(d => d.colName === collectionName && d.id === sid)) {
     deletedRecords.push({ colName: collectionName, id: sid });
   }
@@ -516,9 +553,9 @@ function save(dirtyHints = []) {
 async function flushDirtyToCloud(forceAll = false) {
   if (!currentUser || !window.fbBridge) return;
   if (forceAll) {
-    markDirty('settings', 'main');
+    markDirty('settings', 'main', false);
     const cols = ['items','customers','salesOrders','invoices','customerPayments','returns','creditNotes','adjustments','vendors','purchaseOrders','purchaseReceives','bills','paymentsMade','vendorCredits','sessions','packages'];
-    cols.forEach(c => (st[c] || []).forEach(r => { if (r && r.id && !(c === 'customers' && r.id === 'c0')) markDirty(c, r.id); }));
+    cols.forEach(c => (st[c] || []).forEach(r => { if (r && r.id && !(c === 'customers' && r.id === 'c0')) markDirty(c, r.id, false); }));
     persistSyncQueue(currentUser.uid);
   }
   if (!hasPendingSync()) {
@@ -561,9 +598,13 @@ async function flushDirtyToCloud(forceAll = false) {
     if (dirtyRecords.size > 0 || deletedRecords.length > 0) {
       const dirtySnap = new Set(dirtyRecords);
       const deletedSnap = deletedRecords.map(d => ({ colName: d.colName, id: d.id }));
-      const res = await window.fbBridge.syncRecords(currentUser.uid, st, dirtySnap, deletedSnap, CLIENT_ID);
+      const restoreSnap = new Set(forceRestoreKeys);
+      const res = await window.fbBridge.syncRecords(currentUser.uid, st, dirtySnap, deletedSnap, CLIENT_ID, restoreSnap);
       if (res && Array.isArray(res.succeededDirty)) {
-        res.succeededDirty.forEach(k => dirtyRecords.delete(k));
+        res.succeededDirty.forEach(k => {
+          dirtyRecords.delete(k);
+          forceRestoreKeys.delete(k);
+        });
       }
       if (res && Array.isArray(res.succeededDeletes)) {
         const doneDel = new Set(res.succeededDeletes.map(d => `${d.colName}:${d.id}`));
@@ -739,23 +780,102 @@ async function fetchGstinDetails(gstinInputId, prefix = 'vm') {
   }
 }
 
-function parseCsvRow(line) {
-  const out = [];
-  let cur = '', inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
-      else inQuotes = !inQuotes;
-    } else if (ch === ',' && !inQuotes) {
-      out.push(cur.trim());
-      cur = '';
+function parseCsvText(text) {
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < src.length && src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
     } else {
-      cur += ch;
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field.trim());
+        field = '';
+      } else if (ch === '\r') {
+        if (i + 1 < src.length && src[i + 1] === '\n') i++;
+        row.push(field.trim());
+        if (row.some(c => c !== '')) rows.push(row);
+        row = [];
+        field = '';
+      } else if (ch === '\n') {
+        row.push(field.trim());
+        if (row.some(c => c !== '')) rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
     }
   }
-  out.push(cur.trim());
-  return out;
+  row.push(field.trim());
+  if (row.some(c => c !== '')) rows.push(row);
+  return rows;
+}
+
+function parseCsvRow(line) {
+  const rows = parseCsvText(line);
+  return rows[0] || [];
+}
+
+function detectBinaryOrExcelBuffer(buffer, fileName = '') {
+  if (/\.(xlsx|xlsm|xls|ods|zip|pdf|doc|docx)$/i.test(String(fileName || '').trim())) {
+    return 'Excel/binary file selected. Open it in Excel and use File → Save As → CSV (Comma delimited) (*.csv).';
+  }
+  const bytes = new Uint8Array(buffer || new ArrayBuffer(0));
+  if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4B) {
+    return 'Detected an Excel (.xlsx) / ZIP file instead of plain-text CSV. Save it as CSV (Comma delimited) (*.csv) first.';
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xD0 && bytes[1] === 0xCF && bytes[2] === 0x11 && bytes[3] === 0xE0) {
+    return 'Detected a legacy Excel (.xls) binary file instead of plain-text CSV. Save it as CSV (Comma delimited) (*.csv) first.';
+  }
+  const isUtf16 = bytes.length >= 2 && ((bytes[0] === 0xFF && bytes[1] === 0xFE) || (bytes[0] === 0xFE && bytes[1] === 0xFF));
+  if (!isUtf16) {
+    const checkLen = Math.min(bytes.length, 4096);
+    for (let i = 0; i < checkLen; i++) {
+      if (bytes[i] === 0x00) {
+        return 'Selected file contains binary data and is not a valid text CSV. Export it as CSV (UTF-8 / Comma delimited) (*.csv).';
+      }
+    }
+  }
+  return '';
+}
+
+function readCsvFileText(file, onText) {
+  const extErr = detectBinaryOrExcelBuffer(new ArrayBuffer(0), file?.name || '');
+  if (extErr) return toast(extErr, 'err');
+  const reader = new FileReader();
+  reader.onerror = () => toast('Could not read the selected file', 'err');
+  reader.onload = () => {
+    const buf = reader.result;
+    const binErr = detectBinaryOrExcelBuffer(buf, file?.name || '');
+    if (binErr) return toast(binErr, 'err');
+    const bytes = new Uint8Array(buf);
+    let encoding = 'utf-8';
+    if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) encoding = 'utf-16le';
+    else if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) encoding = 'utf-16be';
+    let text = '';
+    try {
+      text = new TextDecoder(encoding).decode(bytes);
+    } catch (_) {
+      text = new TextDecoder('utf-8').decode(bytes);
+    }
+    onText(text);
+  };
+  reader.readAsArrayBuffer(file);
 }
 
 function exportCSV(which) {
@@ -778,14 +898,13 @@ function openImportItemsCSVModal() {
 function processItemsCSV() {
   const file = document.getElementById('csv-file-inp')?.files?.[0];
   if (!file) return toast('Choose a CSV file first', 'err');
-  const reader = new FileReader();
-  reader.onload = () => {
-    const lines = String(reader.result || '').split(/\r?\n/).filter(l => l.trim());
-    if (lines.length < 2) return toast('CSV has no data rows', 'err');
+  readCsvFileText(file, (text) => {
+    const rows = parseCsvText(text);
+    if (rows.length < 2) return toast('CSV has no data rows', 'err');
     let added = 0, skipped = 0;
     const hints = [];
-    for (let idx = 1; idx < lines.length; idx++) {
-      const cols = parseCsvRow(lines[idx]);
+    for (let idx = 1; idx < rows.length; idx++) {
+      const cols = rows[idx];
       const name = cols[0];
       if (!name) continue;
       const sku = cols[1] || '', barcode = cols[2] || '';
@@ -798,11 +917,11 @@ function processItemsCSV() {
         id, name, sku, barcode, hsn: cols[3] || '', unit: cols[4] || 'PCS',
         category: cols[5] || 'General', brand: cols[6] || '', manufacturer: cols[6] || '',
         account: 'Sales', status: 'Active',
-        purchaseRate: Math.max(0, parseFloat(cols[7]) || 0),
-        sellingRate: Math.max(0, parseFloat(cols[8]) || 0),
-        stock: Math.max(0, parseFloat(cols[9]) || 0),
-        reorder: Math.max(0, parseFloat(cols[10]) || 5),
-        taxRate: Math.min(100, Math.max(0, parseFloat(cols[11]) || 0)),
+        purchaseRate: Math.max(0, parseZohoNum(cols[7], 0)),
+        sellingRate: Math.max(0, parseZohoNum(cols[8], 0)),
+        stock: Math.max(0, parseZohoNum(cols[9], 0)),
+        reorder: Math.max(0, parseZohoNum(cols[10], 5)),
+        taxRate: Math.min(100, Math.max(0, parseZohoNum(cols[11], 0))),
         img: thumb(name.slice(0,3).toUpperCase(), '#3f62e0')
       });
       hints.push(['items', id]);
@@ -811,8 +930,7 @@ function processItemsCSV() {
     closeModal();
     render(hints);
     toast(`Imported ${added} items${skipped ? ` (${skipped} duplicates skipped)` : ''}`, 'ok');
-  };
-  reader.readAsText(file);
+  });
 }
 
 function backupJSON() {
@@ -922,11 +1040,27 @@ function processRestoreBackup() {
 
       const cols = ['items','customers','salesOrders','invoices','customerPayments','returns','creditNotes','adjustments','vendors','purchaseOrders','purchaseReceives','bills','paymentsMade','vendorCredits','sessions','packages'];
       const hints = [['settings', 'main']];
+      const restoreNow = Date.now();
+      const restoredKeySet = new Set();
       cols.forEach(c => {
         (nextState[c] || []).forEach(rec => {
-          if (rec && rec.id && !(c === 'customers' && rec.id === 'c0')) hints.push([c, rec.id]);
+          if (rec && rec.id && !(c === 'customers' && rec.id === 'c0')) {
+            rec.deleted = false;
+            rec._deletedAt = 0;
+            rec._updatedAt = restoreNow;
+            rec._clientId = CLIENT_ID;
+            hints.push([c, rec.id]);
+            restoredKeySet.add(`${c}:${rec.id}`);
+            if (c === 'items') delete pendingStockDeltas[rec.id];
+          }
         });
       });
+      for (let i = deletedRecords.length - 1; i >= 0; i--) {
+        if (restoredKeySet.has(`${deletedRecords[i].colName}:${deletedRecords[i].id}`)) {
+          deletedRecords.splice(i, 1);
+        }
+      }
+      restoredKeySet.forEach(k => forceRestoreKeys.add(k));
 
       lastLocalBackupSnap = prevSnapshot;
       st = nextState;
@@ -1095,21 +1229,90 @@ function zohoCol(rowObj, candidates) {
   return '';
 }
 
+const GST_STATE_ABBR = {
+  'JK':'Jammu & Kashmir','HP':'Himachal Pradesh','PB':'Punjab','CH':'Chandigarh',
+  'UK':'Uttarakhand','UT':'Uttarakhand','UA':'Uttarakhand','HR':'Haryana',
+  'DL':'Delhi','RJ':'Rajasthan','UP':'Uttar Pradesh','BR':'Bihar','SK':'Sikkim',
+  'AR':'Arunachal Pradesh','NL':'Nagaland','MN':'Manipur','MZ':'Mizoram',
+  'TR':'Tripura','ML':'Meghalaya','AS':'Assam','WB':'West Bengal','JH':'Jharkhand',
+  'OD':'Odisha','OR':'Odisha','CG':'Chhattisgarh','CT':'Chhattisgarh',
+  'MP':'Madhya Pradesh','GJ':'Gujarat','DN':'Dadra & Nagar Haveli and Daman & Diu',
+  'DD':'Dadra & Nagar Haveli and Daman & Diu','MH':'Maharashtra','KA':'Karnataka',
+  'GA':'Goa','LD':'Lakshadweep','KL':'Kerala','TN':'Tamil Nadu','PY':'Puducherry',
+  'AN':'Andaman & Nicobar','TS':'Telangana','TG':'Telangana',
+  'AP':'Andhra Pradesh','AD':'Andhra Pradesh','LA':'Ladakh'
+};
+
+const STATE_NAME_ALIASES = {
+  'chattisgarh':'Chhattisgarh',
+  'pondicherry':'Puducherry',
+  'orissa':'Odisha',
+  'uttaranchal':'Uttarakhand',
+  'newdelhi':'Delhi',
+  'nctofdelhi':'Delhi',
+  'jammuandkashmir':'Jammu & Kashmir',
+  'andamanandnicobar':'Andaman & Nicobar',
+  'andamanandnicobarislands':'Andaman & Nicobar',
+  'dadraandnagarhaveli':'Dadra & Nagar Haveli and Daman & Diu',
+  'damananddiu':'Dadra & Nagar Haveli and Daman & Diu',
+  'dadraandnagarhavelianddamananddiu':'Dadra & Nagar Haveli and Daman & Diu',
+  'lakshadweepislands':'Lakshadweep',
+  'telengana':'Telangana'
+};
+
 function parseZohoNum(val, fallback = 0) {
-  const cleaned = String(val || '').replace(/[^0-9.-]/g, '');
-  const n = parseFloat(cleaned);
+  if (val === null || val === undefined) return fallback;
+  let s = String(val).trim();
+  if (!s) return fallback;
+  // Strip currency words/symbols before extracting digits so "Rs. 1,250" never becomes ".1250"
+  s = s.replace(/(?:^|[\s\-+(:])(?:INR|USD|EUR|GBP|Rs\.?|Re\.?)(?=[\s\d.,+-]|$)/gi, (m) => {
+    const ch = m[0];
+    return (ch === '-' || ch === '+') ? ch : ' ';
+  });
+  s = s.replace(/[₹$€£]/g, '').replace(/\/-/g, '').replace(/[,\s]/g, '');
+  const m = s.match(/[-+]?(?:\d+(?:\.\d*)?|\.\d+)/);
+  if (!m) return fallback;
+  const n = parseFloat(m[0]);
   return Number.isFinite(n) ? n : fallback;
 }
 
-function resolveZohoState(raw) {
+function resolveZohoStateMatch(raw) {
   const s = String(raw || '').trim();
-  if (!s) return st.store.state || 'West Bengal';
-  // Match 2-digit GST state code prefix if present (e.g. "19-West Bengal" or "WB")
-  const codeMatch = s.match(/^(\d{2})/);
-  if (codeMatch && GST_STATES[codeMatch[1]]) return GST_STATES[codeMatch[1]];
-  const norm = normState(s);
-  const found = Object.values(GST_STATES).find(v => normState(v) === norm || normState(v).includes(norm));
-  return found || st.store.state || 'West Bengal';
+  if (!s) return { state: st.store.state || 'West Bengal', matched: true };
+
+  // 1. Match 2-digit GST TIN code prefix or parenthesized code (e.g. "19-West Bengal", "27", "Maharashtra (27)")
+  const codeLead = s.match(/^(\d{2})(?:\s*[-–:]|\s+[A-Za-z]|\s*$)/);
+  if (codeLead && GST_STATES[codeLead[1]]) return { state: GST_STATES[codeLead[1]], matched: true };
+  const codeParen = s.match(/\((\d{2})\)/);
+  if (codeParen && GST_STATES[codeParen[1]]) return { state: GST_STATES[codeParen[1]], matched: true };
+
+  // 2. Match 2-letter GST/ISO state abbreviation (e.g. "MH", "WB", "IN-MH", "TN - Tamil Nadu")
+  const abbrMatch = s.match(/^(?:IN[-_\s]*)?([A-Za-z]{2})(?:\s*[-–/:]\s*.*)?$/i);
+  if (abbrMatch) {
+    const ab = abbrMatch[1].toUpperCase();
+    if (GST_STATE_ABBR[ab]) return { state: GST_STATE_ABBR[ab], matched: true };
+  }
+
+  // 3. Exact match on full state name or known alias
+  const norm = normState(s.replace(/^IN[-_\s]+/i, ''));
+  const exact = Object.values(GST_STATES).find(v => normState(v) === norm);
+  if (exact) return { state: exact, matched: true };
+  if (STATE_NAME_ALIASES[norm]) return { state: STATE_NAME_ALIASES[norm], matched: true };
+
+  // 4. Safe substring match ONLY for long strings (>= 6 chars) so abbreviations never cross-match
+  if (norm.length >= 6) {
+    const sub = Object.values(GST_STATES).find(v => {
+      const nv = normState(v);
+      return nv.includes(norm) || norm.includes(nv);
+    });
+    if (sub) return { state: sub, matched: true };
+  }
+
+  return { state: st.store.state || 'West Bengal', matched: false };
+}
+
+function resolveZohoState(raw) {
+  return resolveZohoStateMatch(raw).state;
 }
 
 function importZohoCSV(kind) {
@@ -1117,20 +1320,18 @@ function importZohoCSV(kind) {
   const file = document.getElementById(inputId)?.files?.[0];
   if (!file) return toast(`Select a Zoho ${kind} CSV file first`, 'err');
 
-  const reader = new FileReader();
-  reader.onload = () => {
-    const text = String(reader.result || '').replace(/^\uFEFF/, '');
-    const lines = text.split(/\r?\n/).filter(l => l.trim());
-    if (lines.length < 2) return toast('CSV file has no data rows', 'err');
+  readCsvFileText(file, (rawText) => {
+    const rows = parseCsvText(rawText);
+    if (rows.length < 2) return toast('CSV file has no data rows', 'err');
 
-    const rawHeaders = parseCsvRow(lines[0]);
+    const rawHeaders = rows[0];
     const normHeaders = rawHeaders.map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
 
-    let added = 0, skipped = 0;
+    let added = 0, skipped = 0, unknownStates = 0;
     const hints = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      const cols = parseCsvRow(lines[i]);
+    for (let i = 1; i < rows.length; i++) {
+      const cols = rows[i];
       const row = {};
       normHeaders.forEach((h, idx) => { row[h] = cols[idx] ?? ''; });
 
@@ -1192,7 +1393,7 @@ function importZohoCSV(kind) {
           phone,
           email: zohoCol(row, ['EmailID', 'Email', 'Email Address']),
           gstin: zohoCol(row, ['GST Identification Number (GSTIN)', 'GSTIN', 'Tax ID']).toUpperCase(),
-          state: resolveZohoState(zohoCol(row, ['Place of Supply', 'Billing State', 'State'])),
+          state: (() => { const r = resolveZohoStateMatch(zohoCol(row, ['Place of Supply', 'Billing State', 'State'])); if (!r.matched) unknownStates++; return r.state; })(),
           address: addr,
           receivables: Math.max(0, parseZohoNum(zohoCol(row, ['Opening Balance', 'Receivables', 'Unused Receivables']), 0)),
           credits: Math.max(0, parseZohoNum(zohoCol(row, ['Unused Credits', 'Credits']), 0)),
@@ -1223,7 +1424,7 @@ function importZohoCSV(kind) {
           phone: zohoCol(row, ['MobilePhone', 'Phone', 'Work Phone']),
           email: zohoCol(row, ['EmailID', 'Email']),
           gstin: zohoCol(row, ['GST Identification Number (GSTIN)', 'GSTIN']).toUpperCase(),
-          state: resolveZohoState(zohoCol(row, ['Source of Supply', 'Billing State', 'State'])),
+          state: (() => { const r = resolveZohoStateMatch(zohoCol(row, ['Source of Supply', 'Billing State', 'State'])); if (!r.matched) unknownStates++; return r.state; })(),
           terms: zohoCol(row, ['Payment Terms Label', 'Payment Terms']) || 'Net 15',
           address: addr,
           status: 'Active',
@@ -1239,11 +1440,11 @@ function importZohoCSV(kind) {
     st.store._updatedAt = Date.now();
     render(hints);
     const logEl = document.getElementById('zm-log');
-    const summary = `✓ Imported ${added} Zoho ${kind}${skipped ? ` (${skipped} duplicates skipped)` : ''}.`;
+    const stateWarn = unknownStates ? ` (${unknownStates} unrecognized state(s) defaulted to ${st.store.state || 'West Bengal'} — verify CGST/IGST)` : '';
+    const summary = `✓ Imported ${added} Zoho ${kind}${skipped ? ` (${skipped} duplicates skipped)` : ''}${stateWarn}.`;
     if (logEl) logEl.textContent = summary;
-    toast(summary, 'ok');
-  };
-  reader.readAsText(file);
+    toast(summary, unknownStates ? 'warn' : 'ok');
+  });
 }
 
 async function openInlineGstCaptcha(gstin, prefix, fallbackState) {

@@ -287,7 +287,7 @@ const syncErrors = {};
 let currentUser = null, unsubs = [], dashRange = 'today', stockFilter = 'all', activeTab = 0;
 
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = String(window.AndroidBridge?.getAppVersion?.() || '1.0.9').replace(/^v/i, '');
+const APP_VERSION = String(window.AndroidBridge?.getAppVersion?.() || '1.0.10').replace(/^v/i, '');
 const safeDocId = (id) => String(id || '').replace(/\//g, '_');
 const validateGstinChecksum = (gstin) => {
   const g = String(gstin || '').trim().toUpperCase();

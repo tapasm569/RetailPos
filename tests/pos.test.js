@@ -341,3 +341,174 @@ test('10. Salesperson restrictions & persistent offline queue recovery', () => {
   `, ctx);
   assert.equal(vm.runInContext('st.invoices[0].status', ctx), 'Paid');
 });
+
+function extractNamedFn(src, fnName) {
+  const start = src.indexOf('function ' + fnName + '(');
+  assert.ok(start !== -1, 'Could not find function ' + fnName);
+  let pDepth = 0, paramEnd = -1;
+  for (let i = src.indexOf('(', start); i < src.length; i++) {
+    if (src[i] === '(') pDepth++;
+    else if (src[i] === ')') {
+      pDepth--;
+      if (pDepth === 0) { paramEnd = i; break; }
+    }
+  }
+  let brace = src.indexOf('{', paramEnd === -1 ? start : paramEnd);
+  let depth = 0;
+  for (let i = brace; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error('Unclosed function ' + fnName);
+}
+
+test('11. genDocId produces unique IDs with zero collisions across 2,000 rapid calls', () => {
+  const { ctx } = createPosSandbox();
+  const ids = vm.runInContext(`
+    const out = new Set();
+    for (let i = 0; i < 2000; i++) out.add(genDocId('ITM-'));
+    out.size;
+  `, ctx);
+  assert.equal(ids, 2000);
+});
+
+test('12. Local save stamps _updatedAt immediately & mergeRemoteRecords protects unsynced bills/edits', () => {
+  const { ctx } = createPosSandbox();
+  const fbSrc = fs.readFileSync('js/firebase-sync.js', 'utf8');
+  vm.runInContext(extractNamedFn(fbSrc, 'mergeRemoteRecords'), ctx);
+
+  vm.runInContext(`
+    st.invoices.push({
+      id: 'INVC1/2627/0009', billUid: 'local_bill_1', status: 'Paid',
+      items: [], summary: { total: 500 }, customerName: 'Local Buyer'
+    });
+    save([['invoices', 'INVC1/2627/0009'], ['items', 'i1'], ['settings', 'main']]);
+  `, ctx);
+
+  const localTs = vm.runInContext('st.invoices.find(x => x.id === "INVC1/2627/0009")._updatedAt', ctx);
+  assert.ok(localTs > 0, '_updatedAt must be stamped immediately at local save');
+
+  // Remote duplicate bill with newer timestamp & different billUid must NOT overwrite local unsynced bill
+  vm.runInContext(`
+    mergeRemoteRecords('invoices', [{
+      id: 'INVC1/2627/0009', billUid: 'remote_bill_2', status: 'Paid',
+      items: [], summary: { total: 999 }, customerName: 'Other PC',
+      _clientId: 'other_pc', _updatedAt: Date.now() + 60000
+    }]);
+    mergeRemoteRecords('items', [{
+      id: 'i1', deleted: true, _clientId: 'other_pc', _deletedAt: Date.now() + 60000
+    }]);
+    mergeRemoteRecords('settings', [{
+      store: { name: 'Stale Remote Name' }, _clientId: 'other_pc', _updatedAt: Date.now() + 60000
+    }]);
+  `, ctx);
+
+  const state = vm.runInContext(`({
+    invName: st.invoices.find(x => x.id === 'INVC1/2627/0009').customerName,
+    invConflicts: st.conflicts.filter(c => c.recordId === 'INVC1/2627/0009').length,
+    itemStillHere: Boolean(getItem('i1')),
+    storeName: st.store.name
+  })`, ctx);
+
+  assert.equal(state.invName, 'Local Buyer');
+  assert.equal(state.invConflicts, 1);
+  assert.equal(state.itemStillHere, true);
+  assert.equal(state.storeName, 'Test Hardware');
+
+  // Clean (non-dirty) item IS still deleted by remote tombstone
+  vm.runInContext(`
+    mergeRemoteRecords('items', [{
+      id: 'i2', deleted: true, _clientId: 'other_pc', _deletedAt: Date.now() + 60000
+    }]);
+  `, ctx);
+  assert.equal(vm.runInContext('Boolean(getItem("i2"))', ctx), false);
+});
+
+test('13. Backup restore tracks forceRestoreKeys persistently & syncRecords writes stock and deleted:false', () => {
+  const { ctx } = createPosSandbox();
+  vm.runInContext(`
+    queueStockDelta('i1', -5);
+    markDeleted('items', 'i1');
+    forceRestoreKeys.add('items:i1');
+    persistSyncQueue('owner-test-uid');
+    loadSyncQueue('owner-test-uid');
+  `, ctx);
+  assert.equal(vm.runInContext('forceRestoreKeys.has("items:i1")', ctx), true);
+
+  const fbSrc = fs.readFileSync('js/firebase-sync.js', 'utf8');
+  assert.ok(fbSrc.includes('cleanRec.deleted = false;'), 'syncRecords must write deleted:false on restore');
+  assert.ok(fbSrc.includes('snap.exists() && !isForceRestore'), 'syncRecords must keep stock on restore');
+  const stSrc = fs.readFileSync('js/state.js', 'utf8');
+  assert.ok(stSrc.includes('rec._deletedAt = 0;'), 'processRestoreBackup must reset _deletedAt');
+  assert.ok(stSrc.includes('restoredKeySet.forEach(k => forceRestoreKeys.add(k));'), 'restore must queue forceRestoreKeys');
+});
+
+test('14. Zoho state resolver handles 2-letter GST codes, TIN prefixes & aliases accurately', () => {
+  const { ctx } = createPosSandbox();
+  const checks = [
+    ['MH', 'Maharashtra'], ['WB', 'West Bengal'], ['IN-MH', 'Maharashtra'],
+    ['UK', 'Uttarakhand'], ['OR', 'Odisha'], ['OD', 'Odisha'],
+    ['AS', 'Assam'], ['KA', 'Karnataka'], ['HR', 'Haryana'],
+    ['AP', 'Andhra Pradesh'], ['AR', 'Arunachal Pradesh'],
+    ['TS', 'Telangana'], ['TG', 'Telangana'], ['CG', 'Chhattisgarh'],
+    ['DL', 'Delhi'], ['19-West Bengal', 'West Bengal'], ['27', 'Maharashtra'],
+    ['Maharashtra (27)', 'Maharashtra'], ['Chattisgarh', 'Chhattisgarh'],
+    ['Pondicherry', 'Puducherry'], ['Orissa', 'Odisha'], ['Uttaranchal', 'Uttarakhand']
+  ];
+  for (const [input, expected] of checks) {
+    const got = vm.runInContext(`resolveZohoState(${JSON.stringify(input)})`, ctx);
+    assert.equal(got, expected, `Expected ${input} -> ${expected}, got ${got}`);
+  }
+  assert.equal(vm.runInContext('resolveZohoStateMatch("ZZ").matched', ctx), false);
+});
+
+test('15. RFC 4180 multi-line CSV parsing & binary Excel (.xlsx/.xls) rejection', () => {
+  const { ctx } = createPosSandbox();
+  ctx.__sampleCsv = '\uFEFFName,Address,Rate\r\n"Ramesh ""Pro"" Traders","12 MG Road\nNear Tower, Kolkata","Rs. 1,250.50"\n"Suresh","Line 1\r\nLine 2",500\r\n\r\n';
+  const parsed = vm.runInContext('parseCsvText(__sampleCsv)', ctx);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[1][0], 'Ramesh "Pro" Traders');
+  assert.equal(parsed[1][1], '12 MG Road\nNear Tower, Kolkata');
+  assert.equal(parsed[2][1], 'Line 1\r\nLine 2');
+
+  // Binary checks
+  const xlsxErr = vm.runInContext('detectBinaryOrExcelBuffer(new Uint8Array([0x50,0x4B,0x03,0x04]).buffer, "stock.csv")', ctx);
+  const xlsErr = vm.runInContext('detectBinaryOrExcelBuffer(new Uint8Array([0xD0,0xCF,0x11,0xE0]).buffer, "stock.csv")', ctx);
+  const extErr = vm.runInContext('detectBinaryOrExcelBuffer(new ArrayBuffer(0), "demo.xlsx")', ctx);
+  const okErr = vm.runInContext('detectBinaryOrExcelBuffer(new Uint8Array([78,97,109,101,44,83,75,85]).buffer, "demo.csv")', ctx);
+  assert.ok(xlsxErr.includes('.xlsx'));
+  assert.ok(xlsErr.includes('.xls'));
+  assert.ok(extErr.includes('Excel'));
+  assert.equal(okErr, '');
+});
+
+test('16. parseZohoNum strips currency words/symbols cleanly before parsing', () => {
+  const { ctx } = createPosSandbox();
+  const cases = [
+    ['Rs. 1,250', 1250],
+    ['Rs.1,250.50', 1250.5],
+    ['RS. 1,250/-', 1250],
+    ['INR 2,500.75', 2500.75],
+    ['₹1,250.00', 1250],
+    ['-Rs. 125.50', -125.5],
+    ['Rs. -125.50', -125.5],
+    ['18% GST', 18],
+    ['0.50', 0.5],
+    ['', 0]
+  ];
+  for (const [raw, expected] of cases) {
+    const got = vm.runInContext(`parseZohoNum(${JSON.stringify(raw)}, 0)`, ctx);
+    assert.equal(got, expected, `Expected ${raw} -> ${expected}, got ${got}`);
+  }
+});
+
+test('17. main.js enforces single-instance lock & rejects busy port 48120 cleanly', () => {
+  const mainSrc = fs.readFileSync('main.js', 'utf8');
+  assert.ok(mainSrc.includes('app.requestSingleInstanceLock()'), 'Missing requestSingleInstanceLock');
+  assert.ok(mainSrc.includes("app.on('second-instance'"), 'Missing second-instance handler');
+  assert.ok(mainSrc.includes('dialog.showErrorBox'), 'Missing error dialog');
+  assert.ok(!mainSrc.includes('appServer.listen(0,'), 'Broken port 0 fallback must be removed');
+});

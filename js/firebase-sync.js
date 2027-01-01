@@ -177,7 +177,7 @@ window.fbBridge = {
     try { return await signOut(auth); } catch (_) {}
   },
 
-  async syncRecords(uid, stateObj, dirtySet, deletedList = [], clientId = 'pos') {
+  async syncRecords(uid, stateObj, dirtySet, deletedList = [], clientId = 'pos', forceRestoreSet = new Set()) {
     const tasks = [];
     const pushAll = dirtySet.size === 0 && (!deletedList || deletedList.length === 0);
     const spOnly = typeof isSalespersonMode === 'function' && isSalespersonMode();
@@ -213,17 +213,23 @@ window.fbBridge = {
         const key = `${colName}:${rec.id}`;
         if (pushAll || dirtySet.has(key)) {
           seenKeys.add(key);
-          rec._updatedAt = Date.now();
+          if (!rec._updatedAt) rec._updatedAt = Date.now();
           rec._clientId = clientId;
           const cleanRec = JSON.parse(JSON.stringify(rec));
           if (typeof cleanRec.img === 'string' && cleanRec.img.length > 250000) delete cleanRec.img;
           const docRef = doc(db, "stores", uid, colName, cloudDocId(rec.id));
+          const isForceRestore = forceRestoreSet instanceof Set && forceRestoreSet.has(key);
+          if (isForceRestore) {
+            cleanRec.deleted = false;
+            cleanRec._deletedAt = 0;
+          }
           let writePromise;
           if (colName === 'items') {
             // Bug 3: Never overwrite existing cloud stock during ordinary item metadata syncs
+            // (Backup restore explicitly writes stock & deleted:false)
             writePromise = runTransaction(db, async (tx) => {
               const snap = await tx.get(docRef);
-              if (snap.exists()) {
+              if (snap.exists() && !isForceRestore) {
                 const metaOnly = Object.assign({}, cleanRec);
                 delete metaOnly.stock;
                 tx.set(docRef, metaOnly, { merge: true });
@@ -235,9 +241,9 @@ window.fbBridge = {
             // Bug 2: Prevent silent overwrite if two PCs generated the same invoice number
             writePromise = runTransaction(db, async (tx) => {
               const snap = await tx.get(docRef);
-              if (snap.exists()) {
+              if (snap.exists() && !isForceRestore) {
                 const remote = snap.data() || {};
-                if (remote.billUid && cleanRec.billUid && remote.billUid !== cleanRec.billUid) {
+                if (remote.deleted !== true && remote.billUid && cleanRec.billUid && remote.billUid !== cleanRec.billUid) {
                   throw new Error('DUPLICATE_INVOICE_COLLISION:' + rec.id);
                 }
               }
@@ -382,6 +388,7 @@ window.subscribeStoreForUid = function(uid, staffMode = true) {
 
 function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
   if (colName === 'settings') {
+    if (typeof dirtyRecords !== 'undefined' && dirtyRecords.has('settings:main')) return false;
     const data = remoteDocs[0];
     if (!data || data._clientId === CLIENT_ID) return false;
     if (data.store) {
@@ -414,29 +421,74 @@ function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
 
   remoteDocs.forEach(rDoc => {
     if (!rDoc || !rDoc.id) return;
+    const recKey = `${colName}:${rDoc.id}`;
+    const isLocalDirty = typeof dirtyRecords !== 'undefined' && dirtyRecords.has(recKey);
+    const isRestoring = typeof forceRestoreKeys !== 'undefined' && forceRestoreKeys.has(recKey);
+    const localIdx = localArr.findIndex(x => x.id === rDoc.id);
+
     if (rDoc.deleted === true) {
-      const delIdx = localArr.findIndex(x => x.id === rDoc.id);
-      if (delIdx !== -1) {
-        const localTs = localArr[delIdx]._updatedAt || 0;
+      if (isLocalDirty) {
+        if (!isRestoring && localIdx !== -1 && rDoc._clientId !== CLIENT_ID && typeof st !== 'undefined' && Array.isArray(st.conflicts)) {
+          const detail = 'Remote delete skipped while local unsynced changes are waiting to upload';
+          if (!st.conflicts.some(c => c.recordId === rDoc.id && c.collection === colName && c.detail === detail)) {
+            st.conflicts.unshift({
+              id: genDocId('CNF-'),
+              time: new Date().toLocaleTimeString(),
+              collection: colName,
+              recordId: rDoc.id,
+              detail
+            });
+            changed = true;
+          }
+        }
+        return;
+      }
+      if (localIdx !== -1) {
+        const localTs = localArr[localIdx]._updatedAt || 0;
         const remoteTs = rDoc._deletedAt || rDoc._updatedAt || 0;
         if (remoteTs >= localTs) {
-          localArr.splice(delIdx, 1);
+          localArr.splice(localIdx, 1);
           changed = true;
         }
       }
       return;
     }
+
     if (rDoc._clientId === CLIENT_ID) return;
     if (Array.isArray(deletedRecords) && deletedRecords.some(d => d.colName === colName && d.id === String(rDoc.id))) return;
-    const idx = localArr.findIndex(x => x.id === rDoc.id);
-    if (idx === -1) {
+
+    if (isLocalDirty) {
+      if (!isRestoring && localIdx !== -1 && typeof st !== 'undefined' && Array.isArray(st.conflicts)) {
+        const localRec = localArr[localIdx];
+        const isInvDup = colName === 'invoices' && rDoc.billUid && localRec.billUid && rDoc.billUid !== localRec.billUid;
+        const detail = isInvDup
+          ? 'Duplicate invoice number created on another PC while offline — local bill kept; change Counter Code & renumber'
+          : 'Remote update skipped while local unsynced edit is waiting to upload';
+        if (!st.conflicts.some(c => c.recordId === rDoc.id && c.collection === colName && c.detail === detail)) {
+          st.conflicts.unshift({
+            id: genDocId('CNF-'),
+            time: new Date().toLocaleTimeString(),
+            collection: colName,
+            recordId: rDoc.id,
+            detail
+          });
+          changed = true;
+          if (isInvDup && typeof toast === 'function') {
+            toast(`CONFLICT: Invoice ${rDoc.id} also exists from another PC! Local bill kept — check Sync Conflicts.`, 'err');
+          }
+        }
+      }
+      return;
+    }
+
+    if (localIdx === -1) {
       localArr.unshift(rDoc);
       changed = true;
     } else {
-      const localTs = localArr[idx]._updatedAt || 0;
+      const localTs = localArr[localIdx]._updatedAt || 0;
       const remoteTs = rDoc._updatedAt || 0;
       if (remoteTs > localTs) {
-        if (Math.abs(remoteTs - localTs) < 5000 && localArr[idx]._clientId !== rDoc._clientId) {
+        if (Math.abs(remoteTs - localTs) < 5000 && localArr[localIdx]._clientId !== rDoc._clientId) {
           st.conflicts.unshift({
             id: genDocId('CNF-'),
             time: new Date().toLocaleTimeString(),
@@ -449,7 +501,7 @@ function mergeRemoteRecords(colName, remoteDocs, meta = {}) {
         if (colName === 'items' && typeof pendingStockDeltas !== 'undefined' && pendingStockDeltas[rDoc.id]) {
           mergedDoc.stock = +(Number(rDoc.stock || 0) + Number(pendingStockDeltas[rDoc.id])).toFixed(2);
         }
-        localArr[idx] = mergedDoc;
+        localArr[localIdx] = mergedDoc;
         changed = true;
       }
     }

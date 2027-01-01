@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -41,7 +41,8 @@ function isSalespersonBuild() {
 }
 
 function startLocalAppServer() {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    let settled = false;
     appServer = http.createServer((req, res) => {
       const cleanPath = decodeURIComponent((req.url || '/').split('?')[0]);
       const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
@@ -70,15 +71,40 @@ function startLocalAppServer() {
       });
     });
 
-    appServer.on('error', () => {
-      appServer.listen(0, '127.0.0.1', () => resolve(appServer.address().port));
+    appServer.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
     });
-    appServer.listen(APP_PORT, '127.0.0.1', () => resolve(APP_PORT));
+    appServer.listen(APP_PORT, '127.0.0.1', () => {
+      if (!settled) {
+        settled = true;
+        resolve(APP_PORT);
+      }
+    });
   });
 }
 
 async function createWindow() {
-  const port = await startLocalAppServer();
+  let port;
+  try {
+    port = await startLocalAppServer();
+  } catch (err) {
+    if (err && err.code === 'EADDRINUSE') {
+      dialog.showErrorBox(
+        'Retail POS Cannot Start',
+        `Local port ${APP_PORT} is already in use by another program or another Retail POS edition.\n\nClose that program and reopen Retail POS.`
+      );
+    } else {
+      dialog.showErrorBox(
+        'Retail POS Startup Error',
+        `Could not start local server on 127.0.0.1:${APP_PORT}.\n\n${err?.message || err}`
+      );
+    }
+    app.quit();
+    return;
+  }
   const spMode = isSalespersonBuild();
   mainWindow = new BrowserWindow({
     width: 1360,
@@ -96,7 +122,18 @@ async function createWindow() {
   mainWindow.loadURL(`http://127.0.0.1:${port}${spMode ? '/?app=salesperson' : ''}`);
 }
 
-app.whenReady().then(createWindow);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  app.whenReady().then(createWindow);
+}
 app.on('window-all-closed', () => {
   if (appServer) { try { appServer.close(); } catch (_) {} }
   if (process.platform !== 'darwin') app.quit();
