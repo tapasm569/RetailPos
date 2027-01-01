@@ -292,7 +292,7 @@ function stepLineQty(idx, delta) {
   render();
 }
 function removeLine(idx) { activePosTab().items.splice(idx, 1); render(); focusScan(); }
-function clearActiveCart() { const tab = activePosTab(); tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.notes = ''; tab.customInvNo = ''; toast('Cart cleared', 'warn'); render(); focusScan(); }
+function clearActiveCart() { const tab = activePosTab(); tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.notes = ''; tab.customInvNo = ''; tab.sourceSoId = ''; toast('Cart cleared', 'warn'); render(); focusScan(); }
 function clearTabCustomer() { const tab = activePosTab(); tab.customerId = 'c0'; tab.shipTo = ''; tab.redeemPoints = 0; tab.useCredits = 0; render(); }
 function toggleAutoRound(chk) { activePosTab().autoRound = chk; render(); }
 function toggleTaxInclusive(chk) { activePosTab().taxInclusive = chk; render(); }
@@ -300,7 +300,7 @@ function toggleTaxInclusive(chk) { activePosTab().taxInclusive = chk; render(); 
 function holdActiveCart() {
   const tab = activePosTab(); if (!tab.items.length) return toast('Cart empty', 'warn');
   st.heldCarts.unshift({ id: genDocId('HOLD-'), time: new Date().toLocaleTimeString(), customer: getCust(tab.customerId).name, total: calcCart(tab).total, snap: JSON.parse(JSON.stringify(tab)) });
-  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0;
+  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.sourceSoId = '';
   toast('Cart held', 'ok'); render(); focusScan();
 }
 
@@ -443,13 +443,15 @@ function submitPartialDueSale(total) {
     balanceDue: dueAmt,
     loyaltyEarned,
     dueNote: note,
+    sourceSoId: tab.sourceSoId || '',
     items: JSON.parse(JSON.stringify(tab.items)),
     summary: c,
     payments
   });
   dirtyHints.push(['invoices', id]);
+  if (tab.sourceSoId) markSalesOrderInvoiced(tab.sourceSoId, tab.items, id, dirtyHints);
 
-  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customInvNo = ''; tab.customerId = 'c0';
+  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customInvNo = ''; tab.customerId = 'c0'; tab.sourceSoId = '';
   closeModal();
   render(dirtyHints);
   toast(`Saved ${id}: Paid ${fmt(actualPaid)}, Due ${fmt(dueAmt)}`, 'warn');
@@ -628,12 +630,14 @@ function finalizeSale(payments, status) {
     customerState: cust.state || st.store.state,
     salesperson: tab.salesperson || st.store.cashier,
     status, paidAmount: paidAmt, balanceDue, loyaltyEarned,
+    sourceSoId: tab.sourceSoId || '',
     items: JSON.parse(JSON.stringify(tab.items)),
     summary: c, payments
   });
   dirtyHints.push(['invoices', id]);
+  if (tab.sourceSoId) markSalesOrderInvoiced(tab.sourceSoId, tab.items, id, dirtyHints);
 
-  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customInvNo = ''; tab.customerId = 'c0';
+  tab.items = []; tab.billDiscPct = 0; tab.redeemPoints = 0; tab.useCredits = 0; tab.customInvNo = ''; tab.customerId = 'c0'; tab.sourceSoId = '';
   closeModal();
   render(dirtyHints);
   openReceiptModal(id);
@@ -1194,8 +1198,50 @@ function openSOModal() {
   const openSOs = st.salesOrders.filter(s => s.status !== 'Invoiced');
   openModal('Load Sales Order into POS', openSOs.length ? openSOs.map(s=>`<div style="display:flex;justify-content:space-between;padding:8px;border:1px solid var(--border);border-radius:4px"><span><b>${s.id}</b> — ${esc(getCust(s.customerId).name)}</span><button class="btn-blue" onclick="loadSOIntoPos('${s.id}')">Load</button></div>`).join('') : 'No open sales orders.', `<button class="btn-line" onclick="closeModal()">Close</button>`);
 }
+function markSalesOrderInvoiced(soId, soldItems, invId, dirtyHints) {
+  const so = (st.salesOrders || []).find(s => s.id === soId);
+  if (!so) return;
+  const soldByItem = {};
+  (soldItems || []).forEach(l => {
+    const q = Number(l.qty || 0);
+    if (q > 0) soldByItem[l.itemId] = +((soldByItem[l.itemId] || 0) + q).toFixed(2);
+  });
+  let allBilled = true;
+  let anyBilled = false;
+  (so.items || []).forEach(x => {
+    const ordered = Number(x.qty || 0);
+    const already = Number(x.invoicedQty || 0);
+    const rem = Math.max(0, +(ordered - already).toFixed(2));
+    const availSold = Number(soldByItem[x.itemId] || 0);
+    const apply = Math.min(rem, availSold);
+    if (apply > 0) {
+      x.invoicedQty = +(already + apply).toFixed(2);
+      soldByItem[x.itemId] = +(availSold - apply).toFixed(2);
+    }
+    const nowBilled = Number(x.invoicedQty || 0);
+    if (nowBilled > 0) anyBilled = true;
+    if (nowBilled + 0.001 < ordered) allBilled = false;
+  });
+  so.invoiceIds = Array.isArray(so.invoiceIds) ? so.invoiceIds : [];
+  if (invId && !so.invoiceIds.includes(invId)) so.invoiceIds.push(invId);
+  if (allBilled && (so.items || []).length > 0) so.status = 'Invoiced';
+  else if (anyBilled) so.status = 'Partially Invoiced';
+  if (Array.isArray(dirtyHints)) dirtyHints.push(['salesOrders', so.id]);
+}
+
 function loadSOIntoPos(soId) {
   const so = st.salesOrders.find(s => s.id === soId); if (!so) return;
+  const pendingItems = (so.items || [])
+    .map(x => ({ x, remQty: Math.max(0, +(Number(x.qty || 0) - Number(x.invoicedQty || 0)).toFixed(2)) }))
+    .filter(p => p.remQty > 0);
+  if (!pendingItems.length) {
+    if (so.status !== 'Invoiced') {
+      so.status = 'Invoiced';
+      render([['salesOrders', so.id]]);
+    }
+    closeModal();
+    return toast('All items in this Sales Order are already invoiced', 'warn');
+  }
   st.shell = 'pos';
   if (activePosTab().type !== 'invoice' || (activePosTab().items && activePosTab().items.length > 0)) {
     addPosTab();
@@ -1203,11 +1249,11 @@ function loadSOIntoPos(soId) {
   const tab = activePosTab();
   tab.customerId = so.customerId;
   let addedAny = 0, skipped = 0;
-  (so.items || []).forEach(x => {
+  pendingItems.forEach(({ x, remQty }) => {
     const beforeLen = tab.items.length;
     const prevLine = tab.items.find(l => l.itemId === x.itemId);
     const prevQty = prevLine ? Number(prevLine.qty || 0) : 0;
-    addCartItem(x.itemId, x.qty);
+    addCartItem(x.itemId, remQty);
     const line = tab.items.find(l => l.itemId === x.itemId);
     const didAdd = tab.items.length > beforeLen || (line && Number(line.qty || 0) > prevQty);
     if (didAdd && line) {
@@ -1218,11 +1264,16 @@ function loadSOIntoPos(soId) {
       skipped++;
     }
   });
-  if (Number(so.discountPct) > 0) tab.billDiscPct = Math.min(100, Math.max(0, Number(so.discountPct)));
-  if (addedAny > 0 && skipped === 0) so.status = 'Invoiced';
-  else if (skipped > 0) toast(`${skipped} item(s) could not be loaded (check stock) — SO left Confirmed`, 'warn');
+  if (addedAny > 0) {
+    tab.sourceSoId = so.id;
+    if (Number(so.discountPct) > 0) tab.billDiscPct = Math.min(100, Math.max(0, Number(so.discountPct)));
+    if (skipped > 0) toast(`${skipped} item(s) could not be loaded (check stock) — remaining items can be billed later`, 'warn');
+  } else {
+    tab.sourceSoId = '';
+    toast('No remaining items could be loaded (check stock)', 'warn');
+  }
   closeModal();
-  render([['salesOrders', so.id]]);
+  render();
 }
 
 function lockRegister() {

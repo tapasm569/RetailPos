@@ -587,7 +587,7 @@ test('18. Multi-item PO (openNewPOModal/saveNewPO), edit, partial receives with 
   assert.equal(+(afterR1.b1.total + afterR2.b2.total).toFixed(2), 1593);
 });
 
-test('19. Multi-item Sales Order (openNewSOModal/saveNewSO), edit & loadSOIntoPos', () => {
+test('19. Multi-item Sales Order (openNewSOModal/saveNewSO), edit, abandon & partial/full POS billing', () => {
   const { ctx } = createPosSandbox();
   const mockMain = { innerHTML: '' };
   ctx.__mockMain = mockMain;
@@ -595,6 +595,7 @@ test('19. Multi-item Sales Order (openNewSOModal/saveNewSO), edit & loadSOIntoPo
   assert.ok(mockMain.innerHTML.includes('onclick="openNewSOModal()"'), 'SO button must wire to openNewSOModal()');
 
   vm.runInContext(`
+    st.store.allowNegativeStock = false;
     openNewSOModal();
     document.getElementById('so-c').value = 'c1';
     document.getElementById('ord-disc').value = '0';
@@ -618,18 +619,55 @@ test('19. Multi-item Sales Order (openNewSOModal/saveNewSO), edit & loadSOIntoPo
   `, ctx);
   assert.equal(vm.runInContext('st.salesOrders[0].items.length', ctx), 3);
 
-  // Put an item in the active POS tab first so loadSOIntoPos opens a fresh tab cleanly
+  // 1) Loading SO into POS must NOT mark it Invoiced; clearing cart leaves it Confirmed
   vm.runInContext(`
     addCartItem('i1', 1);
     loadSOIntoPos(st.salesOrders[0].id);
   `, ctx);
-  const res = vm.runInContext('({ tab: activePosTab(), tabCount: st.posTabs.length, status: st.salesOrders[0].status })', ctx);
-  assert.equal(res.status, 'Invoiced');
-  assert.equal(res.tabCount, 2);
-  assert.equal(res.tab.customerId, 'c1');
-  assert.equal(res.tab.items.length, 3);
-  assert.equal(res.tab.items[0].rate, 95);
-  assert.equal(res.tab.items[0].qty, 4);
+  const loaded = vm.runInContext('({ tab: activePosTab(), tabCount: st.posTabs.length, status: st.salesOrders[0].status, soId: st.salesOrders[0].id })', ctx);
+  assert.equal(loaded.status, 'Confirmed', 'SO must remain Confirmed until sale completes');
+  assert.equal(loaded.tabCount, 2);
+  assert.equal(loaded.tab.sourceSoId, loaded.soId);
+  assert.equal(loaded.tab.customerId, 'c1');
+  assert.equal(loaded.tab.items.length, 3);
+  assert.equal(loaded.tab.items[0].rate, 95);
+  assert.equal(loaded.tab.items[0].qty, 4);
+
+  vm.runInContext('clearActiveCart();', ctx);
+  assert.equal(vm.runInContext('st.salesOrders[0].status', ctx), 'Confirmed');
+  assert.equal(vm.runInContext('activePosTab().sourceSoId', ctx), '');
+
+  // 2) Partial stock load -> complete bill -> Partially Invoiced -> second load bills ONLY remaining item (no double-billing)
+  const partialRes = vm.runInContext(`
+    const origI3 = getItem('i3').stock;
+    getItem('i3').stock = 0;
+    loadSOIntoPos(st.salesOrders[0].id);
+    const firstItems = activePosTab().items.map(l => ({ id: l.itemId, qty: l.qty }));
+    const tot1 = calcCart(activePosTab()).total;
+    finalizeSale([{ mode: 'Cash', amount: tot1, tendered: tot1, change: 0, ref: 'Cash' }], 'Paid');
+    const midStatus = st.salesOrders[0].status;
+    const midInvCount = (st.salesOrders[0].invoiceIds || []).length;
+
+    getItem('i3').stock = origI3;
+    loadSOIntoPos(st.salesOrders[0].id);
+    const secondItems = activePosTab().items.map(l => ({ id: l.itemId, qty: l.qty }));
+    const tot2 = calcCart(activePosTab()).total;
+    finalizeSale([{ mode: 'Cash', amount: tot2, tendered: tot2, change: 0, ref: 'Cash' }], 'Paid');
+    ({
+      firstItems,
+      midStatus,
+      midInvCount,
+      secondItems,
+      finalStatus: st.salesOrders[0].status,
+      finalInvCount: (st.salesOrders[0].invoiceIds || []).length
+    });
+  `, ctx);
+  assert.equal(partialRes.firstItems.length, 2, 'First partial load should skip out-of-stock i3');
+  assert.equal(partialRes.midStatus, 'Partially Invoiced');
+  assert.equal(partialRes.midInvCount, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(partialRes.secondItems)), [{ id: 'i3', qty: 10 }], 'Second load must include ONLY unbilled i3 (no double billing)');
+  assert.equal(partialRes.finalStatus, 'Invoiced');
+  assert.equal(partialRes.finalInvCount, 2);
 });
 
 test('20. Multi-item Direct Vendor Bill (openNewBillModal/saveManualBill) updates stock & atomic deltas', () => {
